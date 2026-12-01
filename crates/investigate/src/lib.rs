@@ -621,7 +621,7 @@ fn assess_lane(
     } else {
         vec![]
     };
-    let plan = prepare_invocation(provider, &prompt, root, None, &policy)?
+    let plan = prepare_invocation(provider, &prompt, root, None, &policy, None)?
         .with_stdin_prompt()?
         .with_timeout(Duration::from_secs(config.provider_timeout_seconds));
     storage::json(&root.join("invocation.json"), &plan.record)?;
@@ -832,7 +832,7 @@ fn reconcile(
     } else {
         vec![]
     };
-    let plan = prepare_invocation(&config.reconciler, &prompt, &root, None, &policy)?
+    let plan = prepare_invocation(&config.reconciler, &prompt, &root, None, &policy, None)?
         .with_stdin_prompt()?
         .with_timeout(Duration::from_secs(config.provider_timeout_seconds));
     storage::json(&root.join("invocation.json"), &plan.record)?;

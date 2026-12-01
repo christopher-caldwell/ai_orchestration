@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{
     fs::{self, File},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
@@ -47,6 +47,30 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+/// The final-answer JSON Schema a caller requires for one invocation. The
+/// caller owns the schema; adapters only hand it to their provider natively and
+/// never interpret it.
+#[derive(Clone, Debug)]
+pub struct ResponseSchema {
+    pub schema: Value,
+    /// Action directory that receives the schema file for providers that read
+    /// the schema from disk.
+    pub dir: PathBuf,
+}
+
+/// File name the Codex adapter writes the response schema to.
+pub const RESPONSE_SCHEMA_FILE: &str = "response-schema.json";
+
+/// How an adapter asked its provider for the caller's response schema.
+#[derive(Clone, Debug)]
+enum NativeSchema {
+    /// Claude `--json-schema`: the answer is the `result` event's
+    /// `structured_output` and nothing else.
+    ClaudeStructuredOutput,
+    /// Codex `--output-schema`: the schema file is written before launch.
+    CodexOutputSchemaFile { path: PathBuf, schema: Value },
+}
+
 #[derive(Clone, Debug)]
 pub struct InvocationPlan {
     pub record: InvocationRecord,
@@ -55,6 +79,7 @@ pub struct InvocationPlan {
     stdin_prompt: Option<String>,
     timeout: Option<Duration>,
     interrupt_signal: Option<Arc<AtomicUsize>>,
+    native_schema: Option<NativeSchema>,
 }
 
 /// The sole provider seam: invoke one prepared call and return process and
@@ -89,11 +114,13 @@ pub fn prepare_invocation(
     cwd: &Path,
     session: Option<&Session>,
     policy_args: &[String],
+    response_schema: Option<&ResponseSchema>,
 ) -> Result<InvocationPlan> {
     let args = config.args.clone().unwrap_or_default();
     validate_native_args(&config.adapter, &args)?;
     let reusable = session.filter(|session| session.adapter == config.adapter);
     let mut argv = Vec::new();
+    let mut native_schema = None;
     match config.adapter.as_str() {
         "codex" => {
             argv.push("exec".into());
@@ -109,6 +136,15 @@ pub fn prepare_invocation(
                 argv.push(model.clone());
             }
             append_effort_args(&config.adapter, config.effort.as_deref(), &mut argv)?;
+            if let Some(response) = response_schema {
+                let path = response.dir.join(RESPONSE_SCHEMA_FILE);
+                argv.push("--output-schema".into());
+                argv.push(path.to_string_lossy().into_owned());
+                native_schema = Some(NativeSchema::CodexOutputSchemaFile {
+                    path,
+                    schema: response.schema.clone(),
+                });
+            }
             argv.extend(policy_args.iter().cloned());
             argv.extend(args.iter().cloned());
             argv.push(prompt.into());
@@ -127,6 +163,13 @@ pub fn prepare_invocation(
                 argv.extend(["--model".into(), model.clone()]);
             }
             append_effort_args(&config.adapter, config.effort.as_deref(), &mut argv)?;
+            if let Some(response) = response_schema {
+                argv.extend([
+                    "--json-schema".into(),
+                    serde_json::to_string(&response.schema)?,
+                ]);
+                native_schema = Some(NativeSchema::ClaudeStructuredOutput);
+            }
             argv.extend(policy_args.iter().cloned());
             argv.extend(args.iter().cloned());
             // --add-dir accepts variadic directories; stop option parsing so
@@ -134,6 +177,8 @@ pub fn prepare_invocation(
             argv.push("--".into());
             argv.push(prompt.into());
         }
+        // cursor-agent has no native schema option; its final message is
+        // still validated by the caller like every other answer.
         "cursor" => {
             argv.extend(["-p".into(), "--output-format".into(), "stream-json".into()]);
             if let Some(session) = reusable {
@@ -172,6 +217,7 @@ pub fn prepare_invocation(
         stdin_prompt: None,
         timeout: None,
         interrupt_signal: None,
+        native_schema,
     })
 }
 
@@ -215,6 +261,10 @@ fn invoke_process(
     cwd: &Path,
     action_dir: &Path,
 ) -> Result<InvocationOutcome> {
+    if let Some(NativeSchema::CodexOutputSchemaFile { path, schema }) = &plan.native_schema {
+        crate::write_bytes_sync(path, &serde_json::to_vec_pretty(schema)?)
+            .with_context(|| format!("cannot write response schema {}", path.display()))?;
+    }
     let stdout_path = action_dir.join("transport.jsonl");
     let stderr_path = action_dir.join("stderr.txt");
     let stdout_file = File::create(&stdout_path)
@@ -334,7 +384,10 @@ fn invoke_process(
             plan.record.timeout_seconds.expect("bounded invocation")
         ));
     }
-    let (final_response, observed_session) = extract_response(&stdout);
+    let (final_response, observed_session) = match plan.native_schema {
+        Some(NativeSchema::ClaudeStructuredOutput) => extract_structured_output(&stdout),
+        _ => extract_response(&stdout),
+    };
     Ok(InvocationOutcome {
         success: status.success() && !timed_out,
         exit_code: status.code(),
@@ -373,7 +426,15 @@ fn stop_bounded_provider(child: &mut Child, status: &mut Option<ExitStatus>) -> 
 
 pub fn validate_native_args(adapter: &str, args: &[String]) -> Result<()> {
     let owned = match adapter {
-        "codex" => &["exec", "resume", "--json", "-C", "--cd", "--model"][..],
+        "codex" => &[
+            "exec",
+            "resume",
+            "--json",
+            "-C",
+            "--cd",
+            "--model",
+            "--output-schema",
+        ][..],
         "claude" => &[
             "--",
             "--print",
@@ -382,6 +443,7 @@ pub fn validate_native_args(adapter: &str, args: &[String]) -> Result<()> {
             "--output-format",
             "--resume",
             "--model",
+            "--json-schema",
         ][..],
         "cursor" => &[
             "-p",
@@ -400,10 +462,44 @@ pub fn validate_native_args(adapter: &str, args: &[String]) -> Result<()> {
         let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
         ensure!(
             !owned.contains(&flag),
-            "native argument {arg:?} collides with adapter-owned transport, cwd, model, or session flags"
+            "native argument {arg:?} collides with adapter-owned transport, cwd, model, session, or response schema flags"
         );
     }
     Ok(())
+}
+
+fn stream_session(value: &Value) -> Option<String> {
+    value
+        .get("thread_id")
+        .or_else(|| value.get("session_id"))
+        .or_else(|| value.get("conversation_id"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// Claude with `--json-schema`: the answer is the final `result` event's
+/// `structured_output`, serialized as JSON. A result without it (or with
+/// `null`) yields no answer; the `result` text and assistant prose are never
+/// parsed as a fallback.
+pub fn extract_structured_output(stdout: &str) -> (Option<String>, Option<String>) {
+    let mut response = None;
+    let mut session = None;
+    for line in stdout.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if session.is_none() {
+            session = stream_session(&value);
+        }
+        if value.get("type").and_then(Value::as_str) == Some("result") {
+            response = value
+                .get("structured_output")
+                .filter(|output| !output.is_null())
+                .map(Value::to_string);
+        }
+    }
+    (response, session)
 }
 
 pub fn extract_response(stdout: &str) -> (Option<String>, Option<String>) {
@@ -414,13 +510,7 @@ pub fn extract_response(stdout: &str) -> (Option<String>, Option<String>) {
             continue;
         };
         if session.is_none() {
-            session = value
-                .get("thread_id")
-                .or_else(|| value.get("session_id"))
-                .or_else(|| value.get("conversation_id"))
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
+            session = stream_session(&value);
         }
         if let Some(text) = final_text(&value) {
             response = Some(text);
@@ -544,7 +634,266 @@ impl InvocationPlan {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "orchestrate-provider-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    fn adapter(name: &str) -> ProviderConfig {
+        ProviderConfig {
+            adapter: name.into(),
+            ..Default::default()
+        }
+    }
+
+    fn review_schema(dir: &Path) -> ResponseSchema {
+        ResponseSchema {
+            schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action_id", "outcome", "report", "inspected_commit"],
+                "properties": {
+                    "action_id": {"type": "string", "enum": ["a-1"]},
+                    "outcome": {"type": "string", "enum": ["pass", "changes_required", "blocked"]},
+                    "report": {"type": "string"},
+                    "inspected_commit": {"type": "string"}
+                }
+            }),
+            dir: dir.to_path_buf(),
+        }
+    }
+
+    fn position(argv: &[String], arg: &str) -> usize {
+        argv.iter()
+            .position(|item| item == arg)
+            .unwrap_or_else(|| panic!("{arg} missing from {argv:?}"))
+    }
+
+    /// Replays a provider stream through the real process path with `sh`.
+    fn replay(mut plan: InvocationPlan, root: &Path, stream: &[Value]) -> InvocationOutcome {
+        let body: String = stream.iter().map(|event| format!("{event}\n")).collect();
+        fs::write(root.join("fake-stream.jsonl"), body).unwrap();
+        plan.program = "sh";
+        plan.argv = vec!["-c".into(), "cat fake-stream.jsonl".into()];
+        invoke_process(&plan, root, root).unwrap()
+    }
+
+    fn review_answer() -> Value {
+        json!({
+            "action_id": "a-1",
+            "outcome": "pass",
+            "report": "Reviewed the exact checkpoint.",
+            "inspected_commit": "0123456789abcdef0123456789abcdef01234567"
+        })
+    }
+
+    /// The 2026-11-13 failure: prose that parses as JSON but lacks a required field.
+    fn prose_answer() -> String {
+        json!({"action_id": "a-1", "outcome": "pass", "report": "Reviewed commit 0123456."})
+            .to_string()
+    }
+
+    fn assistant_text(text: &str) -> Value {
+        json!({
+            "type": "assistant",
+            "session_id": "claude-session",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}
+        })
+    }
+
+    #[test]
+    fn claude_gate_passes_json_schema_and_reads_only_structured_output() {
+        let root = temp_root("claude-structured");
+        let response = review_schema(&root);
+        let plan = prepare_invocation(
+            &adapter("claude"),
+            "prompt",
+            &root,
+            None,
+            &["--permission-mode".into(), "plan".into()],
+            Some(&response),
+        )
+        .unwrap();
+        let argv = &plan.record.argv;
+        let flag = position(argv, "--json-schema");
+        assert_eq!(
+            serde_json::from_str::<Value>(&argv[flag + 1]).unwrap(),
+            response.schema
+        );
+        // The flag must stay ahead of `--`, which ends option parsing before the prompt.
+        assert!(flag < position(argv, "--"));
+        assert_eq!(argv.last().unwrap(), "prompt");
+
+        let answer = review_answer();
+        let outcome = replay(
+            plan,
+            &root,
+            &[
+                json!({"type": "system", "subtype": "init", "session_id": "claude-session"}),
+                assistant_text(&prose_answer()),
+                json!({
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": false,
+                    "result": prose_answer(),
+                    "structured_output": answer,
+                    "session_id": "claude-session"
+                }),
+            ],
+        );
+        assert!(outcome.success);
+        assert_eq!(
+            serde_json::from_str::<Value>(outcome.final_response.as_deref().unwrap()).unwrap(),
+            answer
+        );
+        assert_eq!(outcome.observed_session.as_deref(), Some("claude-session"));
+        // Claude takes the schema inline; nothing is written for it.
+        assert!(!root.join(RESPONSE_SCHEMA_FILE).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn claude_result_without_structured_output_has_no_answer_even_with_json_prose() {
+        let root = temp_root("claude-missing-structured");
+        let plan = prepare_invocation(
+            &adapter("claude"),
+            "prompt",
+            &root,
+            None,
+            &[],
+            Some(&review_schema(&root)),
+        )
+        .unwrap();
+        let complete_prose = review_answer().to_string();
+        for result in [
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": complete_prose, "session_id": "claude-session"}),
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": complete_prose, "structured_output": null, "session_id": "claude-session"}),
+            json!({"type": "result", "subtype": "error_max_structured_output_retries", "is_error": true, "session_id": "claude-session"}),
+        ] {
+            let stream = [assistant_text(&complete_prose), result];
+            let outcome = replay(plan.clone(), &root, &stream);
+            assert_eq!(outcome.final_response, None, "{}", stream[1]);
+            assert_eq!(outcome.observed_session.as_deref(), Some("claude-session"));
+            // Without a schema the same stream would have yielded the prose answer.
+            let unstructured: String = stream.iter().map(|event| format!("{event}\n")).collect();
+            assert!(extract_response(&unstructured).0.is_some());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_gate_passes_output_schema_file_written_before_launch() {
+        let root = temp_root("codex-schema");
+        let action_dir = root.join("action");
+        fs::create_dir(&action_dir).unwrap();
+        let response = review_schema(&action_dir);
+        let session = Session {
+            adapter: "codex".into(),
+            id: "thread-1".into(),
+        };
+        for session in [None, Some(&session)] {
+            let plan = prepare_invocation(
+                &adapter("codex"),
+                "prompt",
+                &root,
+                session,
+                &[],
+                Some(&response),
+            )
+            .unwrap();
+            let argv = &plan.record.argv;
+            let schema_path = action_dir.join(RESPONSE_SCHEMA_FILE);
+            let flag = position(argv, "--output-schema");
+            assert_eq!(argv[flag + 1], schema_path.to_str().unwrap());
+            if session.is_some() {
+                // `codex exec resume` accepts the flag after the session id.
+                assert!(position(argv, "resume") < flag);
+            }
+            assert_eq!(argv.last().unwrap(), "prompt");
+            // Preparing has no side effects; the schema file is written at launch.
+            assert!(!schema_path.exists());
+
+            let answer = review_answer();
+            fs::write(
+                root.join("fake-stream.jsonl"),
+                format!(
+                    "{}\n{}\n",
+                    json!({"type": "thread.started", "thread_id": "thread-1"}),
+                    json!({"type": "item.completed", "item": {"type": "agent_message", "text": answer.to_string()}})
+                ),
+            )
+            .unwrap();
+            let mut plan = plan.clone();
+            plan.program = "sh";
+            plan.argv = vec![
+                "-c".into(),
+                r#"cp "$1" seen-schema.json && cat fake-stream.jsonl"#.into(),
+                "sh".into(),
+                schema_path.to_string_lossy().into_owned(),
+            ];
+            let outcome = invoke_process(&plan, &root, &action_dir).unwrap();
+            assert!(outcome.success, "{}", outcome.stderr);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(root.join("seen-schema.json")).unwrap())
+                    .unwrap(),
+                response.schema
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(outcome.final_response.as_deref().unwrap()).unwrap(),
+                answer
+            );
+            fs::remove_file(&schema_path).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cursor_invocation_is_unchanged_by_a_response_schema() {
+        let root = temp_root("cursor-schema");
+        let without =
+            prepare_invocation(&adapter("cursor"), "prompt", &root, None, &[], None).unwrap();
+        let with = prepare_invocation(
+            &adapter("cursor"),
+            "prompt",
+            &root,
+            None,
+            &[],
+            Some(&review_schema(&root)),
+        )
+        .unwrap();
+        assert_eq!(with.record.argv, without.record.argv);
+        assert!(with.native_schema.is_none());
+        let outcome = replay(with, &root, &[assistant_text(&review_answer().to_string())]);
+        assert!(outcome.final_response.is_some());
+        assert!(!root.join(RESPONSE_SCHEMA_FILE).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_args_cannot_override_the_adapter_owned_response_schema() {
+        for (name, arg) in [
+            ("claude", "--json-schema"),
+            ("claude", "--json-schema={}"),
+            ("codex", "--output-schema"),
+            ("codex", "--output-schema=/tmp/schema.json"),
+        ] {
+            assert!(
+                validate_native_args(name, &[arg.into()]).is_err(),
+                "{name} accepted {arg}"
+            );
+        }
+    }
 
     #[test]
     fn timeout_bounds_blocked_stdin_and_stops_ordinary_tool_children() {
@@ -560,7 +909,7 @@ mod tests {
             adapter: "codex".into(),
             ..Default::default()
         };
-        let unbounded = prepare_invocation(&config, "prompt", &root, None, &[]).unwrap();
+        let unbounded = prepare_invocation(&config, "prompt", &root, None, &[], None).unwrap();
         assert!(unbounded.timeout.is_none());
         assert!(unbounded.record.timeout_seconds.is_none());
         let mut plan = unbounded.with_timeout(Duration::from_secs(1));
@@ -606,6 +955,7 @@ mod tests {
             &root,
             None,
             &[],
+            None,
         )
         .unwrap()
         .with_timeout(Duration::from_secs(5))

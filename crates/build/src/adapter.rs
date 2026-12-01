@@ -4,7 +4,7 @@ use anyhow::Result;
 use orchestrate_core::provider::extract_response;
 pub use orchestrate_core::provider::{
     InvocationApi, InvocationOutcome, InvocationPlan, InvocationRecord, ProcessInvocationApi,
-    Session, validate_native_args,
+    ResponseSchema, Session, validate_native_args,
 };
 #[cfg(test)]
 use serde_json::Value;
@@ -32,6 +32,7 @@ pub fn prepare_invocation(
     prompt: &str,
     cwd: &Path,
     session: Option<&Session>,
+    response_schema: &ResponseSchema,
 ) -> Result<InvocationPlan> {
     let native = orchestrate_core::provider::ProviderConfig {
         adapter: config.adapter.clone(),
@@ -55,7 +56,14 @@ pub fn prepare_invocation(
     } else {
         vec![]
     };
-    orchestrate_core::provider::prepare_invocation(&native, prompt, cwd, session, &policy)
+    orchestrate_core::provider::prepare_invocation(
+        &native,
+        prompt,
+        cwd,
+        session,
+        &policy,
+        Some(response_schema),
+    )
 }
 fn has_explicit_claude_permission_policy(args: &[String]) -> bool {
     args.iter().any(|arg| {
@@ -78,6 +86,15 @@ fn has_explicit_claude_permission_policy(args: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packet::gate_response_schema;
+    use std::path::PathBuf;
+
+    fn gate_schema(gate: &Gate) -> ResponseSchema {
+        ResponseSchema {
+            schema: gate_response_schema(gate, "a-test"),
+            dir: PathBuf::from("/actions/a-test"),
+        }
+    }
 
     fn worker_settings(argv: &[String]) -> Value {
         let settings = argv
@@ -172,6 +189,7 @@ mod tests {
             "prompt",
             Path::new("/repo"),
             Some(&codex_session),
+            &gate_schema(&Gate::Work),
         )
         .unwrap();
         assert_eq!(codex_call.record.session_in.as_deref(), Some("thread-1"));
@@ -196,6 +214,7 @@ mod tests {
             "prompt",
             Path::new("/repo"),
             Some(&codex_session),
+            &gate_schema(&Gate::Review),
         )
         .unwrap();
         assert_eq!(claude_call.record.session_in, None);
@@ -219,6 +238,7 @@ mod tests {
             "prompt",
             Path::new("/repo"),
             Some(&same_claude_session),
+            &gate_schema(&Gate::Work),
         )
         .unwrap();
         assert!(
@@ -245,8 +265,15 @@ mod tests {
             effort: Some("high".into()),
             args: Some(vec!["--disallowedTools".into(), "Bash(git push *)".into()]),
         };
-        let work = prepare_invocation(&restricted, &Gate::Work, "prompt", Path::new("/repo"), None)
-            .unwrap();
+        let work = prepare_invocation(
+            &restricted,
+            &Gate::Work,
+            "prompt",
+            Path::new("/repo"),
+            None,
+            &gate_schema(&Gate::Work),
+        )
+        .unwrap();
         assert_eq!(work.record.args, ["--disallowedTools", "Bash(git push *)"]);
         assert!(
             work.record
@@ -325,9 +352,15 @@ mod tests {
                 effort: None,
                 args: Some(args.clone()),
             };
-            let invocation =
-                prepare_invocation(&config, &Gate::Work, "prompt", Path::new("/repo"), None)
-                    .unwrap();
+            let invocation = prepare_invocation(
+                &config,
+                &Gate::Work,
+                "prompt",
+                Path::new("/repo"),
+                None,
+                &gate_schema(&Gate::Work),
+            )
+            .unwrap();
             assert_eq!(invocation.record.args, args);
             assert_no_claude_worker_baseline(&invocation.record.argv);
             let separator = invocation
@@ -361,8 +394,15 @@ mod tests {
         }
 
         for gate in [Gate::Review, Gate::Audit, Gate::Unblock] {
-            let invocation =
-                prepare_invocation(&restricted, &gate, "prompt", Path::new("/repo"), None).unwrap();
+            let invocation = prepare_invocation(
+                &restricted,
+                &gate,
+                "prompt",
+                Path::new("/repo"),
+                None,
+                &gate_schema(&gate),
+            )
+            .unwrap();
             assert!(!invocation.record.argv.iter().any(|arg| {
                 matches!(arg.as_str(), "--permission-mode" | "--permission-prompts")
             }));
@@ -386,9 +426,15 @@ mod tests {
                 effort: None,
                 args: None,
             };
-            let invocation =
-                prepare_invocation(&config, &Gate::Work, "prompt", Path::new("/repo"), None)
-                    .unwrap();
+            let invocation = prepare_invocation(
+                &config,
+                &Gate::Work,
+                "prompt",
+                Path::new("/repo"),
+                None,
+                &gate_schema(&Gate::Work),
+            )
+            .unwrap();
             assert_no_claude_worker_baseline(&invocation.record.argv);
             assert!(!invocation.record.argv.iter().any(|arg| {
                 matches!(
@@ -421,9 +467,15 @@ mod tests {
                 effort: Some(effort.into()),
                 args: Some(vec!["-c".into(), native_override.into()]),
             };
-            let invocation =
-                prepare_invocation(&config, &Gate::Work, "prompt", Path::new("/repo"), None)
-                    .unwrap();
+            let invocation = prepare_invocation(
+                &config,
+                &Gate::Work,
+                "prompt",
+                Path::new("/repo"),
+                None,
+                &gate_schema(&Gate::Work),
+            )
+            .unwrap();
             let translated = format!("model_reasoning_effort=\"{effort}\"");
             let effort_positions = invocation
                 .record
@@ -464,9 +516,15 @@ mod tests {
                 effort: Some(effort.into()),
                 args: Some(vec!["--effort".into(), "low".into()]),
             };
-            let invocation =
-                prepare_invocation(&config, &Gate::Work, "prompt", Path::new("/repo"), None)
-                    .unwrap();
+            let invocation = prepare_invocation(
+                &config,
+                &Gate::Work,
+                "prompt",
+                Path::new("/repo"),
+                None,
+                &gate_schema(&Gate::Work),
+            )
+            .unwrap();
             let effort_positions = invocation
                 .record
                 .argv
@@ -499,9 +557,15 @@ mod tests {
                     effort: Some(effort.into()),
                     args: None,
                 };
-                let error =
-                    prepare_invocation(&config, &Gate::Work, "prompt", Path::new("/repo"), None)
-                        .unwrap_err();
+                let error = prepare_invocation(
+                    &config,
+                    &Gate::Work,
+                    "prompt",
+                    Path::new("/repo"),
+                    None,
+                    &gate_schema(&Gate::Work),
+                )
+                .unwrap_err();
                 assert!(error.to_string().contains("unsupported"));
                 assert!(error.to_string().contains(effort));
             }
@@ -519,6 +583,7 @@ mod tests {
             "prompt",
             Path::new("/repo"),
             None,
+            &gate_schema(&Gate::Work),
         )
         .unwrap_err();
         assert!(
@@ -539,6 +604,7 @@ mod tests {
             "prompt",
             Path::new("/repo"),
             None,
+            &gate_schema(&Gate::Work),
         )
         .unwrap();
         assert!(
@@ -561,9 +627,15 @@ mod tests {
                 effort: None,
                 args: None,
             };
-            let invocation =
-                prepare_invocation(&config, &Gate::Review, "prompt", Path::new("/repo"), None)
-                    .unwrap();
+            let invocation = prepare_invocation(
+                &config,
+                &Gate::Review,
+                "prompt",
+                Path::new("/repo"),
+                None,
+                &gate_schema(&Gate::Review),
+            )
+            .unwrap();
             assert!(!invocation.record.argv.iter().any(|arg| arg == "--effort"));
             assert!(
                 !invocation

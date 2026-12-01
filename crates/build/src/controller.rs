@@ -538,7 +538,14 @@ fn execute_gate(
         Gate::Work => sessions.worker.as_ref(),
         Gate::Review | Gate::Audit | Gate::Unblock => None,
     };
-    let invocation = adapter::prepare_invocation(role, &gate, &packet.prompt, &cwd, session)?;
+    let invocation = adapter::prepare_invocation(
+        role,
+        &gate,
+        &packet.prompt,
+        &cwd,
+        session,
+        &packet.response_schema,
+    )?;
     write_bytes_sync(
         &packet.action_dir.join("invocation.json"),
         &encode(&invocation.record)?,
@@ -2078,6 +2085,71 @@ mod tests {
             assert_eq!(state.status, Status::Stopped);
             assert_eq!(state.stop.unwrap().kind, StopKind::ResetRequired);
         }
+    }
+
+    #[test]
+    fn each_gate_invocation_carries_that_gate_response_schema() {
+        let fixture = make_fixture(one_phase());
+        let mut config = load_config(&fixture.build_dir.join(CONFIG_FILE)).unwrap();
+        config.worker.adapter = "codex".into();
+        config.reviewer.adapter = "claude".into();
+        fs::write(
+            fixture.build_dir.join(CONFIG_FILE),
+            toml::to_string(&config).unwrap(),
+        )
+        .unwrap();
+        let fake = FakeInvoker::new(
+            [Step::WorkComplete, Step::ReviewPass, Step::AuditPass],
+            &fixture.repo,
+        );
+        run_with_invoker(&fixture.store, request(&fixture), &fake).unwrap();
+        let records = fake.records();
+        assert_eq!(records.len(), 3);
+        for (record, gate) in records.iter().zip([Gate::Work, Gate::Review, Gate::Audit]) {
+            let action_id = packet_from_record(record)["action_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let flag = |name: &str| {
+                record
+                    .argv
+                    .windows(2)
+                    .find(|pair| pair[0] == name)
+                    .map(|pair| pair[1].clone())
+            };
+            if gate == Gate::Work {
+                let action_dir = current_action_dir(&fixture.build_dir, &action_id).unwrap();
+                assert_eq!(
+                    flag("--output-schema").map(PathBuf::from),
+                    Some(action_dir.join(orchestrate_core::provider::RESPONSE_SCHEMA_FILE))
+                );
+                assert_eq!(flag("--json-schema"), None);
+            } else {
+                let schema: serde_json::Value =
+                    serde_json::from_str(&flag("--json-schema").unwrap()).unwrap();
+                assert_eq!(
+                    schema,
+                    crate::packet::gate_response_schema(&gate, &action_id)
+                );
+                assert_eq!(flag("--output-schema"), None);
+            }
+        }
+    }
+
+    #[test]
+    fn schema_conforming_null_optional_fields_pass_gate_validation() {
+        let work: WorkResult = parse_result(
+            r#"{"action_id":"a-1","outcome":"blocked","report":"blocked","commit":null}"#,
+            "a-1",
+        )
+        .unwrap();
+        assert!(work.commit.is_none());
+        let audit: AuditResult = parse_result(
+            r#"{"action_id":"a-1","outcome":"blocked","report":"blocked","assessment":null}"#,
+            "a-1",
+        )
+        .unwrap();
+        assert!(audit.assessment.is_none());
     }
 
     #[test]
