@@ -221,7 +221,7 @@ impl Config {
                     "investigation args cannot request session continuity or additional directories"
                 );
             }
-            prepare_invocation(&provider, "preflight", Path::new("/"), None, &[])?;
+            prepare_invocation(&provider, "preflight", Path::new("/"), None, &[], None)?;
         }
         Ok(())
     }
