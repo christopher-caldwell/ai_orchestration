@@ -3,8 +3,8 @@
 use anyhow::{Result, ensure};
 use orchestrate_contracts::{
     ArtifactKind, ArtifactRef, DiscoveryAttribution, DiscoverySourceRef, EvidenceKind,
-    EvidenceNode, EvidenceSynthesis, Provenance, ReconcileProposal, ReconciledDiscovery,
-    ReconciledRequirement, RejectedAlternative, Requirement, TechnicalSuggestion, Verification,
+    EvidenceNode, EvidenceStatus, EvidenceSynthesis, Provenance, ReconcileProposal,
+    ReconciledDiscovery, ReconciledRequirement, Requirement, Verification,
     validate_reconciled_discovery,
 };
 use orchestrate_core::{Effort, Store};
@@ -36,8 +36,12 @@ pub fn bind_inputs(
         let (envelope, summary, _) =
             orchestrate_discovery::load_discovery(store, effort, &reference)?;
         ensure!(
-            envelope.outcome == "IMPLEMENTATION_READY" && summary.outcome == "IMPLEMENTATION_READY",
-            "Discovery artifact {} is not implementation-ready",
+            envelope.outcome == summary.outcome
+                && matches!(
+                    envelope.outcome.as_str(),
+                    "RECONCILIATION_READY" | "IMPLEMENTATION_READY" | "BLOCKED"
+                ),
+            "Discovery artifact {} is not a completed Discovery",
             reference.artifact_id
         );
         ensure!(
@@ -116,21 +120,7 @@ pub fn finalize(
                 frozen_user_constraint: true,
             });
         }
-        validate_sources(
-            store,
-            effort,
-            &selected,
-            &requirements,
-            &proposal.technical_suggestions,
-            &proposal.evidence_synthesis,
-            &proposal.rejected_alternatives,
-        )?;
-        if proposal.blocking_issues.is_empty() {
-            ensure!(
-                !requirements.is_empty(),
-                "an implementation-ready Reconciled Discovery needs binding requirements"
-            );
-        }
+        validate_sources(store, effort, &selected, &requirements, &proposal)?;
         let mut discovery_attribution = Vec::new();
         for reference in &selected {
             let (envelope, _, _) = orchestrate_discovery::load_discovery(store, effort, reference)?;
@@ -150,6 +140,12 @@ pub fn finalize(
             });
         }
         let reconciled_id = format!("reconciled-{}", suffix());
+        let build_readiness = proposal.build_readiness.unwrap_or_else(|| {
+            orchestrate_contracts::BuildReadiness::from_issues(
+                &proposal.blocking_issues,
+                !requirements.is_empty(),
+            )
+        });
         let reconciled = ReconciledDiscovery {
             reconciled_id: reconciled_id.clone(),
             context_id: effort.context.id.clone(),
@@ -172,13 +168,11 @@ pub fn finalize(
             caveats: proposal.caveats,
             technical_suggestions: proposal.technical_suggestions,
             blocking_issues: proposal.blocking_issues,
+            answered_questions: proposal.answered_questions,
+            build_readiness: Some(build_readiness),
         };
         validate_reconciled_discovery(&reconciled)?;
-        let outcome = if reconciled.blocking_issues.is_empty() {
-            "IMPLEMENTATION_READY"
-        } else {
-            "BLOCKED"
-        };
+        let outcome = "RECONCILED";
         let mut files = BTreeMap::new();
         files.insert(
             "reconciled-discovery.md".into(),
@@ -223,9 +217,7 @@ fn validate_sources(
     effort: &Effort,
     selected: &[ArtifactRef],
     requirements: &[ReconciledRequirement],
-    suggestions: &[TechnicalSuggestion],
-    evidence_synthesis: &[EvidenceSynthesis],
-    rejected_alternatives: &[RejectedAlternative],
+    proposal: &ReconcileProposal,
 ) -> Result<()> {
     let selected_nodes = load_selected_nodes(store, effort, selected)?;
     for requirement in requirements {
@@ -240,7 +232,7 @@ fn validate_sources(
             }
         }
     }
-    for suggestion in suggestions {
+    for suggestion in &proposal.technical_suggestions {
         ensure!(
             !suggestion.source_refs.is_empty(),
             "technical suggestion {} needs a selected Discovery source reference",
@@ -250,13 +242,13 @@ fn validate_sources(
             validate_source(&selected_nodes, source)?;
         }
     }
-    for synthesis in evidence_synthesis {
+    for synthesis in &proposal.evidence_synthesis {
         for source in &synthesis.source_refs {
             validate_source(&selected_nodes, source)?;
         }
         validate_synthesis_verification(synthesis, &selected_nodes)?;
     }
-    for alternative in rejected_alternatives {
+    for alternative in &proposal.rejected_alternatives {
         ensure!(
             !alternative.source_refs.is_empty(),
             "rejected alternative {} needs selected Discovery evidence",
@@ -265,6 +257,20 @@ fn validate_sources(
         for source in &alternative.source_refs {
             validate_source(&selected_nodes, source)?;
         }
+    }
+    for answered in &proposal.answered_questions {
+        validate_source(&selected_nodes, &answered.source_ref)?;
+        let node = answered
+            .source_ref
+            .node_id
+            .as_ref()
+            .map(|id| &selected_nodes[&answered.source_ref.discovery_artifact_id][id]);
+        ensure!(
+            node.is_some_and(|node| node.kind == EvidenceKind::Question
+                && matches!(node.status, EvidenceStatus::Open | EvidenceStatus::Blocked)),
+            "answered question {} must cite an unresolved Discovery Question",
+            answered.id
+        );
     }
     Ok(())
 }
@@ -477,7 +483,20 @@ pub fn render_reconciled_discovery(reconciled: &ReconciledDiscovery) -> String {
             ));
         }
     }
-    markdown.push_str("\n## Blocking issues\n");
+    markdown.push_str("\n## Questions answered at Reconcile\n");
+    if reconciled.answered_questions.is_empty() {
+        markdown.push_str("\nNone.\n");
+    }
+    for answered in &reconciled.answered_questions {
+        markdown.push_str(&format!(
+            "\n### {}\n\n**Question:** {}\n\n**Source:** {}\n\n**User answer:**\n\n> {}\n",
+            answered.id,
+            answered.question,
+            format_source_reference(reconciled, &answered.source_ref),
+            answered.user_answer
+        ));
+    }
+    markdown.push_str("\n## Unresolved issues\n");
     if reconciled.blocking_issues.is_empty() {
         markdown.push_str("\nNone.\n");
     } else {
@@ -485,6 +504,20 @@ pub fn render_reconciled_discovery(reconciled: &ReconciledDiscovery) -> String {
             markdown.push_str(&format!("\n- {issue}\n"));
         }
     }
+    let readiness = reconciled.readiness();
+    markdown.push_str(&format!(
+        "\n## Build readiness recommendation\n\n{} (advisory)\n",
+        match readiness.status {
+            orchestrate_contracts::BuildReadinessStatus::Ready => "READY",
+            orchestrate_contracts::BuildReadinessStatus::NotReady => "NOT_READY",
+        }
+    ));
+    render_list(&mut markdown, "Reasons", &readiness.reasons);
+    render_list(
+        &mut markdown,
+        "Recommended next steps",
+        &readiness.recommended_next_steps,
+    );
     markdown
 }
 

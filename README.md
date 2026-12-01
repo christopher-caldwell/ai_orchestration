@@ -19,7 +19,7 @@ contract, implementation, and Audit tied to exact immutable inputs.
 For a collaborative single-conversation alternative to independent Discovery runs, use the
 [Chat Discovery guide](docs/chat-discovery.md). Importing its ZIP prepares the same Reconciled
 Discovery and Build handoff, then stops. Normal Reconcile still requires at least two distinct
-implementation-ready Discoveries.
+reconciliation-ready Discoveries, including historical ready or blocked outputs.
 
 ## Start here
 
@@ -39,10 +39,10 @@ The short version is:
 3. In a fresh model window, pass the finished Discovery directories to:
    $reconcile "/path/discovery-1" "/path/discovery-2" ...
 
-4. Review the Reconciled Discovery and its outcome. Reconcile stops here; a `BLOCKED` result
-   reports the upstream decision or evidence needed before Build.
+4. Review the Reconciled Discovery, unknowns, and advisory READY / NOT_READY Build recommendation.
+   Reconcile publishes RECONCILED and stops here.
 
-5. For `IMPLEMENTATION_READY`, use `$build` to prepare the ordered phases and their implementation documents. Then
+5. When you choose to build, use `$build` to prepare the ordered phases and their implementation documents. Then
    explicitly authorize the Build launch. Rust runs Work ↔ Review across the phases, registers the
    exact Implementation, and invokes independent Audit automatically.
 ```

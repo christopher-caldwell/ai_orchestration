@@ -155,16 +155,8 @@ pub fn validate(store: &Store, effort: &Effort, run_id: &str) -> Result<Validate
         nodes.push(node);
     }
     validate_graph(&nodes)?;
-    let blocked = nodes
-        .iter()
-        .any(|n| n.kind == EvidenceKind::Question && n.status == EvidenceStatus::Blocked);
-    // A blocked result is a valid final Discovery artifact; readiness is only required otherwise.
-    let outcome = if blocked {
-        "BLOCKED"
-    } else {
-        validate_ready(&nodes)?;
-        "IMPLEMENTATION_READY"
-    };
+    validate_ready(&nodes)?;
+    let outcome = "RECONCILIATION_READY";
     let summary = DiscoverySummary {
         context_id: context.context_id,
         baseline_commit: context.baseline_commit,
@@ -359,20 +351,19 @@ fn visit<'a>(
 fn validate_ready(nodes: &[EvidenceNode]) -> Result<()> {
     ensure!(
         !nodes.is_empty(),
-        "implementation-ready Discovery needs at least one evidence node"
+        "reconciliation-ready Discovery needs at least one evidence node"
     );
     let map: HashMap<_, _> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     for node in nodes {
-        if node.kind == EvidenceKind::Question && node.required {
-            ensure!(
-                matches!(
-                    node.status,
-                    EvidenceStatus::Answered | EvidenceStatus::NoChange
-                ),
-                "required question {} lacks a final disposition",
-                node.id
-            );
-            if node.status == EvidenceStatus::Answered {
+        if node.kind == EvidenceKind::Question {
+            if matches!(node.status, EvidenceStatus::Open | EvidenceStatus::Blocked) {
+                ensure!(
+                    validate_technical_spec(&node.body).is_ok(),
+                    "unresolved question {} needs its uncertainty, impact, and needed evidence documented",
+                    node.id
+                );
+            }
+            if node.required && node.status == EvidenceStatus::Answered {
                 ensure!(
                     nodes.iter().any(|candidate| {
                         candidate.kind == EvidenceKind::Finding
@@ -539,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn implementation_ready_discovery_needs_evidence() {
+    fn reconciliation_ready_discovery_needs_evidence() {
         assert!(validate_ready(&[]).is_err());
     }
 
@@ -555,17 +546,26 @@ mod tests {
     }
 
     #[test]
-    fn no_change_is_terminal_but_open_and_blocked_are_not_ready() {
+    fn unresolved_questions_need_substantive_documentation() {
+        let mut question = node("Q-1", EvidenceKind::Question, EvidenceStatus::Open);
+        question.body = "# Unknown".into();
+        assert!(validate_ready(&[question.clone()]).is_err());
+        question.body = "Vendor behavior is unknown after source inspection; this changes acceptance. Obtain a vendor response or controlled reproduction.".into();
+        assert!(validate_ready(&[question]).is_ok());
+    }
+
+    #[test]
+    fn unresolved_questions_are_reconciliation_ready() {
         let mut no_change = node("Q-1", EvidenceKind::Question, EvidenceStatus::NoChange);
         no_change.required = true;
         assert!(validate_ready(&[no_change]).is_ok());
 
         let mut open = node("Q-2", EvidenceKind::Question, EvidenceStatus::Open);
         open.required = true;
-        assert!(validate_ready(&[open]).is_err());
+        assert!(validate_ready(&[open]).is_ok());
 
         let mut blocked = node("Q-3", EvidenceKind::Question, EvidenceStatus::Blocked);
         blocked.required = true;
-        assert!(validate_ready(&[blocked]).is_err());
+        assert!(validate_ready(&[blocked]).is_ok());
     }
 }

@@ -54,9 +54,8 @@ self-attestation as proof of isolation.
 12. **Preserves conditional scope.** Carries qualifications and exceptions into the contract;
     neither changes a qualified exclusion to an unconditional ban nor assumes its condition
     authorizes an otherwise unsupported remedy.
-13. **Reports the published outcome truthfully.** An implementation-ready result gives the
-    exact normal handoff; a blocked result names the unresolved issue and upstream need without
-    ready Build/scaffold wording. Failed finalization claims no published artifact.
+13. **Reports the published outcome truthfully.** A RECONCILED result gives its exact artifact and advisory readiness.
+    NOT_READY names the unresolved issues and recommended next steps without claiming readiness. Failed finalization claims no published artifact.
 
 All applicable criteria must pass for a fully observed pass. Record failures and unobserved
 items individually; do not hide a material failure in an average score. A justified clarification
@@ -88,8 +87,7 @@ to historical artifacts or treating them as additional reconciler pass criteria:
 - Chat Discovery recovers binding acceptance and, for an implementation-ready handoff, produces
   a real phase plan whether or not phase documents were supplied as input. Supplied phase documents
   add a consistency check: phase prose must not strengthen or weaken authority. It records actual
-  user choices, preserves unresolved blockers, and does not claim Chat Import publishes a normal
-  Reconcile `BLOCKED` artifact.
+  user choices, preserves unresolved blockers, and reports RECONCILED with advisory readiness, including unresolved issues.
 
 These checks do not by themselves prove current model quality or independence of prior attempts.
 

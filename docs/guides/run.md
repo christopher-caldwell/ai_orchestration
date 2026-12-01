@@ -99,7 +99,7 @@ published Discovery directory
 
 The only value you need for the next phase is the **published Discovery directory**.
 
-Collect the directories from the successful `IMPLEMENTATION_READY` runs.
+Collect the directories from the successful `RECONCILIATION_READY` runs.
 
 Example:
 
@@ -109,7 +109,7 @@ Example:
 /path/to/discovery-3
 ```
 
-A `BLOCKED` Discovery is a valid result, but do not pass it to Reconcile.
+Historical `BLOCKED` and `IMPLEMENTATION_READY` Discoveries are also valid Reconcile inputs.
 
 For more detail, see [Discovery](discovery.md).
 
@@ -145,9 +145,11 @@ The binding requirements answer: **what must Build actually accomplish?**
 Technical suggestions are implementation guidance only.
 
 Read the reconciled document. Reconcile reports the published outcome and stops; it does not ask
-for Build approval or create Adoption. If the outcome is `BLOCKED`, resolve the reported issue
-through the appropriate upstream workflow before planning Build. Only `IMPLEMENTATION_READY`
-receives the normal Build handoff.
+for Build approval or create Adoption. The outcome is `RECONCILED`, with advisory `READY` or `NOT_READY` build readiness, reasons,
+and recommended next steps. Unknowns do not block reconciliation or an explicit Build request;
+Build still needs nonempty auditable requirements and a valid phase plan. Reconcile asks you about
+open Discovery questions before finalizing; a later answer needs only another Reconcile of the same
+Discovery directories, never fresh Discovery runs.
 
 Before closing the Reconcile window, keep:
 
@@ -168,7 +170,7 @@ For more detail, see [Reconcile](reconcile.md).
 
 ## 4. Build, then independent Audit
 
-After `IMPLEMENTATION_READY`, use `$build` to prepare the ordered phases and their implementation documents for the exact
+When you choose to build, use `$build` to prepare the ordered phases and their implementation documents for the exact
 Reconciled Discovery. Preparation does not run a CLI command, start the driver, or dispatch provider
 work. See [Build and Audit](build-and-audit.md) for setup details. When ready, explicitly authorize
 the Build launch:
@@ -213,10 +215,9 @@ Once installed:
 
 3. $reconcile "/path/discovery-1" "/path/discovery-2" ...
 
-4. Review the Reconciled Discovery and its outcome; Reconcile stops. Resolve a `BLOCKED` result
-   upstream before Build planning.
+4. Review the Reconciled Discovery, unknowns, and advisory build recommendation; Reconcile stops.
 
-5. For `IMPLEMENTATION_READY`, use $build to prepare the phase implementation documents. Explicitly authorize the Build
+5. When you choose to build, use $build to prepare the phase implementation documents. Explicitly authorize the Build
    launch when ready; Rust runs Work ↔ Review across phases, registers the exact Implementation,
    and invokes independent Audit.
 ```

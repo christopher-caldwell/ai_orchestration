@@ -437,8 +437,20 @@ fn initialize(store: &Store, effort: &Effort, repo: &Path, build_dir: &Path) -> 
         store.load_json(effort, &plan.reconciled, "reconciled-discovery.json")?;
     ensure!(
         plan.reconciled.kind == ArtifactKind::ReconciledDiscovery
-            && reconciled_envelope.outcome == "IMPLEMENTATION_READY",
-        "plan must name an implementation-ready Reconciled Discovery"
+            && orchestrate_contracts::is_reconciled_outcome(&reconciled_envelope.outcome),
+        "plan must name a completed Reconciled Discovery"
+    );
+    ensure!(
+        reconciled_envelope.effort_id == effort.id
+            && reconciled.context_id == effort.context.id
+            && reconciled.baseline_commit == effort.baseline_commit
+            && reconciled.baseline_tree == effort.baseline_tree,
+        "Reconciled Discovery belongs to another effort, context, or baseline"
+    );
+    orchestrate_contracts::validate_reconciled_discovery(&reconciled)?;
+    ensure!(
+        !reconciled.requirements.is_empty(),
+        "Build needs nonempty auditable requirements"
     );
     let ancestor = Command::new("git")
         .args([
@@ -1220,6 +1232,89 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn replace_fixture_contract(fixture: &Fixture, outcome: &str, empty: bool) {
+        let (envelope, mut contract): (_, ReconciledDiscovery) = fixture
+            .store
+            .load_json(
+                &fixture.effort,
+                &fixture.reconciled,
+                "reconciled-discovery.json",
+            )
+            .unwrap();
+        contract.blocking_issues = vec!["A compatibility question remains unresolved.".into()];
+        if empty {
+            contract.requirements.clear();
+        }
+        contract.build_readiness = if outcome == "RECONCILED" {
+            Some(orchestrate_contracts::BuildReadiness::from_issues(
+                &contract.blocking_issues,
+                !empty,
+            ))
+        } else {
+            None
+        };
+        let reference = fixture
+            .store
+            .publish_bundle(
+                &fixture.effort,
+                "reconcile",
+                ArtifactKind::ReconciledDiscovery,
+                format!("successor-{outcome}"),
+                outcome.into(),
+                vec![],
+                envelope.provenance,
+                std::collections::BTreeMap::from([(
+                    "reconciled-discovery.json".into(),
+                    orchestrate_contracts::encode(&contract).unwrap(),
+                )]),
+            )
+            .unwrap();
+        let mut plan = load_plan(&fixture.build_dir.join(PLAN_FILE)).unwrap();
+        plan.reconciled = reference;
+        fs::write(
+            fixture.build_dir.join(PLAN_FILE),
+            orchestrate_contracts::encode(&plan).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn initialization_accepts_negative_advice_and_historical_blocked_contracts() {
+        for outcome in ["RECONCILED", "BLOCKED"] {
+            let fixture = make_fixture(one_phase());
+            replace_fixture_contract(&fixture, outcome, false);
+            initialize(
+                &fixture.store,
+                &fixture.effort,
+                &fixture.repo,
+                &fixture.build_dir,
+            )
+            .unwrap();
+            let state = load_state(&fixture.build_dir.join(STATE_FILE)).unwrap();
+            assert_eq!(state.status, Status::Ready);
+            assert_eq!(state.gate, Gate::Work);
+        }
+    }
+
+    #[test]
+    fn initialization_rejects_empty_execution_contract_without_creating_state() {
+        let fixture = make_fixture(one_phase());
+        replace_fixture_contract(&fixture, "RECONCILED", true);
+        let error = initialize(
+            &fixture.store,
+            &fixture.effort,
+            &fixture.repo,
+            &fixture.build_dir,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("nonempty auditable requirements")
+        );
+        assert!(!fixture.build_dir.join(STATE_FILE).exists());
     }
 
     #[test]

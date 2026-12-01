@@ -772,6 +772,8 @@ fn proposal(source: &ArtifactRef) -> ReconcileProposal {
             }],
         }],
         blocking_issues: vec![],
+        answered_questions: vec![],
+        build_readiness: None,
     }
 }
 fn write_proposal(root: &Path, proposal: &ReconcileProposal) -> PathBuf {
@@ -1448,22 +1450,20 @@ fn reconcile_binds_an_explicit_arbitrary_set_without_quorum() {
         .contains("duplicate Discovery artifact")
     );
     let blocked = finalize_blocked_discovery(&root, &effort);
-    assert!(
-        command_error(
-            &root,
-            &[
-                "reconcile",
-                "inputs",
-                "--effort",
-                &effort,
-                "--discovery",
-                &inputs[0].artifact_id,
-                "--discovery",
-                &blocked.artifact_id
-            ]
-        )
-        .contains("not implementation-ready")
+    let recovered = command(
+        &root,
+        &[
+            "reconcile",
+            "inputs",
+            "--effort",
+            &effort,
+            "--discovery",
+            &inputs[0].artifact_id,
+            "--discovery",
+            &blocked.artifact_id,
+        ],
     );
+    assert_eq!(recovered["operation_status"], "SUCCESS");
 }
 
 #[test]
@@ -2387,7 +2387,7 @@ fn build_reset_returns_durable_state_json_without_dispatch() {
 }
 
 #[test]
-fn blocked_reconciled_discovery_cannot_be_adopted() {
+fn unresolved_reconciled_discovery_can_be_adopted() {
     let (root, _repo, effort) = new_effort("blocked-reconcile");
     let inputs = [
         finalize_discovery(&root, &effort),
@@ -2415,22 +2415,20 @@ fn blocked_reconciled_discovery_cannot_be_adopted() {
         ),
         "reconciled",
     );
-    assert!(
-        command_error(
-            &root,
-            &[
-                "reconcile",
-                "adopt",
-                "--effort",
-                &effort,
-                "--reconciled",
-                &reconciled.artifact_id,
-                "--authorization-label",
-                "reviewer"
-            ]
-        )
-        .contains("not implementation-ready")
+    let adopted = command(
+        &root,
+        &[
+            "reconcile",
+            "adopt",
+            "--effort",
+            &effort,
+            "--reconciled",
+            &reconciled.artifact_id,
+            "--authorization-label",
+            "reviewer",
+        ],
     );
+    assert_eq!(adopted["operation_status"], "SUCCESS");
 }
 
 #[test]
@@ -2594,4 +2592,208 @@ fn one_shot_build_surfaces_keep_stderr_and_json_contracts_with_forced_color() {
         assert_eq!(result["operation_status"], "SUCCESS");
         assert!(!output.stdout.contains(&0x1b));
     }
+}
+
+#[test]
+fn reconciliation_recovers_immutable_historical_inputs_and_preserves_unknowns() {
+    let (root, _repo, effort_id) = new_effort("legacy-recovery");
+    let current = finalize_discovery(&root, &effort_id);
+    let unknown = finalize_blocked_discovery(&root, &effort_id);
+    let store = Store::open(&root).unwrap();
+    let effort = store.load_effort(&effort_id).unwrap();
+    let mut inputs = vec![current.clone()];
+    for (original, outcome) in [(&current, "IMPLEMENTATION_READY"), (&unknown, "BLOCKED")] {
+        let (envelope, mut files) = store.load_bundle(&effort, original).unwrap();
+        let mut summary: orchestrate_contracts::DiscoverySummary =
+            orchestrate_contracts::decode(&files["discovery.json"]).unwrap();
+        summary.outcome = outcome.into();
+        files.insert(
+            "discovery.json".into(),
+            orchestrate_contracts::encode(&summary).unwrap(),
+        );
+        inputs.push(
+            store
+                .publish_bundle(
+                    &effort,
+                    "discovery",
+                    ArtifactKind::Discovery,
+                    format!("historical-{outcome}"),
+                    outcome.into(),
+                    vec![],
+                    envelope.provenance,
+                    files,
+                )
+                .unwrap(),
+        );
+    }
+    let before: Vec<_> = inputs
+        .iter()
+        .map(|input| store.load_bundle(&effort, input).unwrap().1)
+        .collect();
+    let bound = orchestrate_reconcile::bind_inputs(
+        &store,
+        &effort,
+        &inputs
+            .iter()
+            .map(|input| input.artifact_id.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(bound, inputs);
+    let mut proposal = proposal(&current);
+    proposal.requirements.clear();
+    proposal.core_result =
+        "Clarify the unresolved product choice before recommending implementation.".into();
+    proposal.blocking_issues = vec!["A material product choice remains unknown.".into()];
+    let reference = orchestrate_reconcile::finalize(
+        &store,
+        &effort,
+        bound,
+        proposal,
+        store.load_envelope(&effort, &current).unwrap().provenance,
+    )
+    .unwrap();
+    let (envelope, contract): (_, ReconciledDiscovery) = store
+        .load_json(&effort, &reference, "reconciled-discovery.json")
+        .unwrap();
+    assert_eq!(envelope.outcome, "RECONCILED");
+    assert!(contract.requirements.is_empty());
+    assert_eq!(
+        contract.readiness().status,
+        orchestrate_contracts::BuildReadinessStatus::NotReady
+    );
+    let markdown = String::from_utf8(
+        store.load_bundle(&effort, &reference).unwrap().1["reconciled-discovery.md"].clone(),
+    )
+    .unwrap();
+    assert!(markdown.contains("NOT_READY (advisory)"));
+    assert!(markdown.contains("A material product choice remains unknown."));
+    for (input, original) in inputs.iter().zip(before) {
+        assert_eq!(store.load_bundle(&effort, input).unwrap().1, original);
+    }
+    let error = orchestrate_audit::adopt(
+        &store,
+        &effort,
+        reference,
+        "explicit launch".into(),
+        store.load_envelope(&effort, &current).unwrap().provenance,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("nonempty auditable requirements")
+    );
+}
+
+#[test]
+fn reconcile_records_user_answers_to_unresolved_discovery_questions() {
+    let (root, _repo, effort_id) = new_effort("reconcile-answers");
+    let current = finalize_discovery(&root, &effort_id);
+    let unknown = finalize_blocked_discovery(&root, &effort_id);
+    let store = Store::open(&root).unwrap();
+    let effort = store.load_effort(&effort_id).unwrap();
+    let inputs = vec![current.clone(), unknown.clone()];
+    let unknown_before = store.load_bundle(&effort, &unknown).unwrap().1;
+    let provenance = store.load_envelope(&effort, &current).unwrap().provenance;
+    let answer = orchestrate_contracts::AnsweredQuestion {
+        id: "A-1".into(),
+        source_ref: DiscoverySourceRef {
+            discovery_artifact_id: unknown.artifact_id.clone(),
+            node_id: Some("Q-1".into()),
+        },
+        question: "Which product behavior should missing records produce?".into(),
+        user_answer: "Show the empty state; never raise an error page.".into(),
+    };
+
+    let mut rejected = proposal(&current);
+    rejected.answered_questions = vec![orchestrate_contracts::AnsweredQuestion {
+        source_ref: DiscoverySourceRef {
+            discovery_artifact_id: current.artifact_id.clone(),
+            node_id: Some("F-1".into()),
+        },
+        ..answer.clone()
+    }];
+    let error = orchestrate_reconcile::finalize(
+        &store,
+        &effort,
+        inputs.clone(),
+        rejected,
+        provenance.clone(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("must cite an unresolved Discovery Question")
+    );
+
+    let mut answered = proposal(&current);
+    answered.answered_questions = vec![answer.clone()];
+    answered.requirements.push(ReconciledRequirement {
+        requirement: Requirement {
+            id: "R-2".into(),
+            text: "Missing records show the empty state.".into(),
+            acceptance: "A missing-record check observes the empty state and no error page.".into(),
+            condition: None,
+            governing: false,
+        },
+        source_refs: vec![],
+        user_clarification: Some(answer.user_answer.clone()),
+        frozen_user_constraint: false,
+    });
+    let reference =
+        orchestrate_reconcile::finalize(&store, &effort, inputs, answered, provenance).unwrap();
+    let (envelope, contract): (_, ReconciledDiscovery) = store
+        .load_json(&effort, &reference, "reconciled-discovery.json")
+        .unwrap();
+    assert_eq!(envelope.outcome, "RECONCILED");
+    assert_eq!(contract.answered_questions, vec![answer]);
+    assert_eq!(
+        contract.readiness().status,
+        orchestrate_contracts::BuildReadinessStatus::Ready
+    );
+    let markdown = String::from_utf8(
+        store.load_bundle(&effort, &reference).unwrap().1["reconciled-discovery.md"].clone(),
+    )
+    .unwrap();
+    assert!(markdown.contains("## Questions answered at Reconcile"));
+    assert!(markdown.contains("Show the empty state; never raise an error page."));
+    assert_eq!(
+        store.load_bundle(&effort, &unknown).unwrap().1,
+        unknown_before
+    );
+}
+
+#[test]
+fn chat_import_accepts_unknowns_without_implementation_requirements() {
+    let root = temporary("chat-unknown-store");
+    let repo = create_repo("chat-unknown");
+    let bundle = temporary("chat-unknown-bundle").join("chat-discovery.zip");
+    let mut chat: serde_json::Value = serde_json::from_str(chat_input()).unwrap();
+    chat["requirements"] = serde_json::json!([]);
+    chat["constraints"] = serde_json::json!([]);
+    chat["blockers"] = serde_json::json!(["Product behavior needs user clarification."]);
+    chat["selected_direction"] =
+        serde_json::json!("Clarify product behavior before implementation.");
+    chat_zip(&bundle, &chat.to_string(), None);
+    let output = import_command(&root, &repo, &bundle, None, None, true);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["semantic_outcome"], "RECONCILED");
+    assert_eq!(result["details"]["build_readiness"]["status"], "NOT_READY");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("NOT_READY"));
+    let store = Store::open(&root).unwrap();
+    let effort = store
+        .load_effort(result["details"]["effort"].as_str().unwrap())
+        .unwrap();
+    let source = reference(&result, "discovery");
+    assert_eq!(
+        store.load_envelope(&effort, &source).unwrap().outcome,
+        "RECONCILIATION_READY"
+    );
 }

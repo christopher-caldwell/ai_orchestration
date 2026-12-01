@@ -148,15 +148,6 @@ pub fn import(store: &Store, repo: &Path, bundle: &Path) -> Result<serde_json::V
         "problem, selected direction, and evidence summary are required"
     );
     ensure!(
-        !chat.requirements.is_empty(),
-        "implementation-ready Chat Discovery needs binding requirements"
-    );
-    ensure!(
-        chat.blockers.is_empty(),
-        "resolve Chat Discovery blockers before importing an implementation-ready bundle: {}",
-        chat.blockers.join("; ")
-    );
-    ensure!(
         chat.constraints.iter().all(|s| !s.trim().is_empty()),
         "empty user constraint"
     );
@@ -250,7 +241,7 @@ pub fn import(store: &Store, repo: &Path, bundle: &Path) -> Result<serde_json::V
         chat.findings.join("; "),
         chat.decisions.join("; ")
     );
-    let requirements = chat.requirements.into_iter().map(|item| {
+    let requirements: Vec<ReconciledRequirement> = chat.requirements.into_iter().map(|item| {
         let (governing, source_refs, user_clarification) = match item.authority {
             ChatAuthority::ExplicitUser => (true, vec![], item.user_statement),
             ChatAuthority::ChatAnalysis => (false, vec![source_ref.clone()], None),
@@ -263,6 +254,13 @@ pub fn import(store: &Store, repo: &Path, bundle: &Path) -> Result<serde_json::V
         requirement: Requirement { id: format!("GOV-{}", index + 1), text: text.clone(), acceptance: "Preserve this explicit user constraint in the implementation and Audit.".into(), condition: None, governing: true },
         source_refs: vec![], user_clarification: None, frozen_user_constraint: true,
     })).collect();
+    let readiness = orchestrate_contracts::BuildReadiness::from_issues(
+        &chat.blockers,
+        !requirements.is_empty(),
+    );
+    if let Some(warning) = readiness.warning() {
+        eprintln!("{warning}");
+    }
     let reconciled = ReconciledDiscovery {
         reconciled_id: format!("reconciled-{run}"),
         context_id: effort.context.id.clone(),
@@ -315,7 +313,9 @@ pub fn import(store: &Store, repo: &Path, bundle: &Path) -> Result<serde_json::V
                 source_refs: vec![source_ref.clone()],
             })
             .collect(),
-        blocking_issues: vec![],
+        blocking_issues: chat.blockers,
+        answered_questions: vec![],
+        build_readiness: Some(readiness),
     };
     validate_reconciled_discovery(&reconciled)?;
     let mut files = BTreeMap::new();
@@ -329,7 +329,7 @@ pub fn import(store: &Store, repo: &Path, bundle: &Path) -> Result<serde_json::V
         "reconcile",
         ArtifactKind::ReconciledDiscovery,
         reconciled.reconciled_id.clone(),
-        "IMPLEMENTATION_READY".into(),
+        "RECONCILED".into(),
         vec![source.clone()],
         provenance,
         files,
@@ -354,7 +354,7 @@ pub fn import(store: &Store, repo: &Path, bundle: &Path) -> Result<serde_json::V
     }
     Ok(
         serde_json::json!({"effort": effort.id, "baseline": effort.baseline_commit,
-        "discovery": source, "reconciled": reconciled_ref, "build_dir": build_dir}),
+        "discovery": source, "reconciled": reconciled_ref, "build_dir": build_dir, "build_readiness": reconciled.readiness()}),
     )
 }
 

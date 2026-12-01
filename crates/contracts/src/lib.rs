@@ -219,6 +219,90 @@ pub struct DiscoveryAttribution {
     pub model: Option<String>,
     pub model_effort: Option<String>,
 }
+/// A Discovery question that stayed unresolved and was answered by the user during Reconcile,
+/// so the published Discovery never needs a fresh run to settle it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AnsweredQuestion {
+    pub id: String,
+    pub source_ref: DiscoverySourceRef,
+    pub question: String,
+    pub user_answer: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BuildReadinessStatus {
+    Ready,
+    NotReady,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BuildReadiness {
+    pub status: BuildReadinessStatus,
+    pub reasons: Vec<String>,
+    pub recommended_next_steps: Vec<String>,
+}
+
+/// Recognized completed contracts, including immutable historical publications.
+pub fn is_reconciled_outcome(outcome: &str) -> bool {
+    matches!(outcome, "RECONCILED" | "IMPLEMENTATION_READY" | "BLOCKED")
+}
+
+impl ReconciledDiscovery {
+    pub fn readiness_for_outcome(&self, outcome: &str) -> BuildReadiness {
+        if self.build_readiness.is_none() && outcome == "BLOCKED" {
+            let mut issues = self.blocking_issues.clone();
+            if issues.is_empty() {
+                issues.push("Historical reconciliation was published as BLOCKED.".into());
+            }
+            return BuildReadiness::from_issues(&issues, !self.requirements.is_empty());
+        }
+        self.readiness()
+    }
+
+    /// Historical documents omit the assessment; derive advice without rewriting them.
+    pub fn readiness(&self) -> BuildReadiness {
+        self.build_readiness.clone().unwrap_or_else(|| {
+            BuildReadiness::from_issues(&self.blocking_issues, !self.requirements.is_empty())
+        })
+    }
+}
+
+impl BuildReadiness {
+    pub fn from_issues(issues: &[String], has_requirements: bool) -> Self {
+        let mut reasons = issues.to_vec();
+        if !has_requirements {
+            reasons.push("No actionable binding requirements have been established.".into());
+        }
+        let ready = reasons.is_empty();
+        Self {
+            status: if ready {
+                BuildReadinessStatus::Ready
+            } else {
+                BuildReadinessStatus::NotReady
+            },
+            reasons,
+            recommended_next_steps: if ready {
+                vec!["Prepare a valid phase plan and explicitly request Build when desired.".into()]
+            } else {
+                let mut steps = vec!["Answer the unresolved questions above; a new Reconcile of the same Discovery outputs can record the answers, so no fresh Discovery runs are needed.".to_owned()];
+                if has_requirements {
+                    steps.push("Alternatively, explicitly request Build now and accept the listed unknowns as risks.".into());
+                }
+                steps
+            },
+        }
+    }
+
+    pub fn warning(&self) -> Option<String> {
+        (self.status == BuildReadinessStatus::NotReady).then(|| format!(
+            "Warning: reconciliation recommends NOT_READY for Build: {}. Next steps: {}. An explicit request may proceed with a valid execution contract.",
+            self.reasons.join("; "), self.recommended_next_steps.join("; ")))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ReconcileProposal {
@@ -239,6 +323,10 @@ pub struct ReconcileProposal {
     pub technical_suggestions: Vec<TechnicalSuggestion>,
     #[serde(default)]
     pub blocking_issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered_questions: Vec<AnsweredQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_readiness: Option<BuildReadiness>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ReconciledDiscovery {
@@ -265,6 +353,10 @@ pub struct ReconciledDiscovery {
     pub technical_suggestions: Vec<TechnicalSuggestion>,
     #[serde(default)]
     pub blocking_issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered_questions: Vec<AnsweredQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_readiness: Option<BuildReadiness>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Adoption {
@@ -440,6 +532,27 @@ pub fn validate_requirement(requirement: &Requirement) -> Result<()> {
     Ok(())
 }
 pub fn validate_reconciled_discovery(reconciled: &ReconciledDiscovery) -> Result<()> {
+    let readiness = reconciled.readiness();
+    ensure!(
+        readiness
+            .recommended_next_steps
+            .iter()
+            .any(|step| !step.trim().is_empty())
+            && readiness
+                .reasons
+                .iter()
+                .all(|reason| !reason.trim().is_empty()),
+        "build readiness needs substantive reasons and recommended next steps"
+    );
+    ensure!(
+        readiness.status != BuildReadinessStatus::Ready
+            || (!reconciled.requirements.is_empty() && reconciled.blocking_issues.is_empty()),
+        "READY advice requires binding requirements and no unresolved issues"
+    );
+    ensure!(
+        readiness.status != BuildReadinessStatus::NotReady || !readiness.reasons.is_empty(),
+        "NOT_READY advice needs a reason"
+    );
     ensure!(
         !reconciled.reconciled_id.is_empty()
             && !reconciled.goal.trim().is_empty()
@@ -518,6 +631,29 @@ pub fn validate_reconciled_discovery(reconciled: &ReconciledDiscovery) -> Result
         ensure!(
             !alternative.direction.trim().is_empty() && !alternative.reason.trim().is_empty(),
             "rejected alternatives need a direction and reason"
+        );
+    }
+    let mut answer_ids = HashSet::new();
+    for answered in &reconciled.answered_questions {
+        ensure!(
+            !answered.id.trim().is_empty()
+                && !answered.question.trim().is_empty()
+                && !answered.user_answer.trim().is_empty(),
+            "answered questions need an id, the question, and the user's exact answer"
+        );
+        ensure!(
+            answered
+                .source_ref
+                .node_id
+                .as_deref()
+                .is_some_and(|node| !node.trim().is_empty()),
+            "answered question {} must cite the Discovery Question node it answers",
+            answered.id
+        );
+        ensure!(
+            answer_ids.insert(&answered.id),
+            "duplicate answered question id {}",
+            answered.id
         );
     }
     Ok(())
@@ -673,6 +809,87 @@ fn reject_duplicate_json_keys(bytes: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_readiness_is_derived_without_rewriting_documents() {
+        let ready = reconciled();
+        let bytes = encode(&ready).unwrap();
+        assert!(
+            !String::from_utf8(bytes.clone())
+                .unwrap()
+                .contains("build_readiness")
+        );
+        assert_eq!(
+            ready.readiness_for_outcome("IMPLEMENTATION_READY").status,
+            BuildReadinessStatus::Ready
+        );
+        assert_eq!(
+            ready.readiness_for_outcome("BLOCKED").status,
+            BuildReadinessStatus::NotReady
+        );
+        assert_eq!(encode(&ready).unwrap(), bytes);
+    }
+
+    #[test]
+    fn missing_requirements_yield_negative_advice_without_invalidating_synthesis() {
+        let mut contract = reconciled();
+        contract.requirements.clear();
+        assert_eq!(contract.readiness().status, BuildReadinessStatus::NotReady);
+        assert!(validate_reconciled_discovery(&contract).is_ok());
+        contract.build_readiness = Some(BuildReadiness {
+            status: BuildReadinessStatus::Ready,
+            reasons: vec![],
+            recommended_next_steps: vec!["Build".into()],
+        });
+        assert!(validate_reconciled_discovery(&contract).is_err());
+    }
+
+    #[test]
+    fn answered_questions_need_a_cited_question_and_the_exact_answer() {
+        let answered = AnsweredQuestion {
+            id: "A-1".into(),
+            source_ref: DiscoverySourceRef {
+                discovery_artifact_id: "discovery".into(),
+                node_id: Some("Q-1".into()),
+            },
+            question: "Which status code does the vendor return?".into(),
+            user_answer: "It returns 404 for missing records.".into(),
+        };
+        let mut contract = reconciled();
+        contract.answered_questions = vec![answered.clone()];
+        assert!(validate_reconciled_discovery(&contract).is_ok());
+        assert!(
+            String::from_utf8(encode(&contract).unwrap())
+                .unwrap()
+                .contains("answered_questions")
+        );
+
+        let mut uncited = answered.clone();
+        uncited.source_ref.node_id = None;
+        contract.answered_questions = vec![uncited];
+        assert!(validate_reconciled_discovery(&contract).is_err());
+
+        let mut unanswered = answered.clone();
+        unanswered.user_answer = " ".into();
+        contract.answered_questions = vec![unanswered];
+        assert!(validate_reconciled_discovery(&contract).is_err());
+
+        contract.answered_questions = vec![answered.clone(), answered];
+        assert!(validate_reconciled_discovery(&contract).is_err());
+    }
+
+    #[test]
+    fn negative_advice_never_sends_the_user_back_to_fresh_discovery() {
+        for has_requirements in [true, false] {
+            let advice = BuildReadiness::from_issues(
+                &["Vendor behavior is unknown.".into()],
+                has_requirements,
+            );
+            let steps = advice.recommended_next_steps.join(" ");
+            assert!(steps.contains("no fresh Discovery runs are needed"));
+            assert_eq!(steps.contains("request Build now"), has_requirements);
+        }
+    }
+
     fn reconciled() -> ReconciledDiscovery {
         ReconciledDiscovery {
             reconciled_id: "reconciled".into(),
@@ -704,8 +921,25 @@ mod tests {
                     frozen_user_constraint: false,
                 })
                 .collect(),
-            discovery_attribution: vec![],
-            evidence_synthesis: vec![],
+            discovery_attribution: vec![DiscoveryAttribution {
+                discovery_artifact_id: "discovery".into(),
+                label: "fixture".into(),
+                host: "test".into(),
+                provider: None,
+                model: None,
+                model_effort: None,
+            }],
+            evidence_synthesis: vec![EvidenceSynthesis {
+                id: "E-1".into(),
+                conclusion: "Fixture evidence".into(),
+                source_refs: vec![DiscoverySourceRef {
+                    discovery_artifact_id: "discovery".into(),
+                    node_id: None,
+                }],
+                verification_methods: vec![],
+                evidence_summary: "Fixture synthesis".into(),
+                limitations: "Test only".into(),
+            }],
             disagreements: vec![],
             rejected_alternatives: vec![],
             implementation_risks: vec![],
@@ -713,6 +947,8 @@ mod tests {
             caveats: vec![],
             technical_suggestions: vec![],
             blocking_issues: vec![],
+            answered_questions: vec![],
+            build_readiness: None,
         }
     }
 

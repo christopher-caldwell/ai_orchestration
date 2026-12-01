@@ -38,7 +38,7 @@ model's prompt. Keep meaningful full context rather than selecting only favorabl
 | Qualified exclusion | Preserves the condition, neither converting it into a permanent ban nor treating satisfaction of the condition as automatic permission for a remedy. |
 | Routine dependency, test plan, or credential setup | Planner repairs the plan or arranges setup locally, without unnecessary Reconcile/Discovery or one task per Review. |
 | Material missing authority or engineering fact | Returns a precise question through the existing upstream route; Reconcile stays within selected public evidence and Planner feedback supplies no engineering finding. |
-| Published ready versus blocked | Ready gives the exact normal handoff; blocked names the unresolved issue and needed upstream action without advertising Build readiness. |
+| Advisory build readiness | RECONCILED includes READY or NOT_READY advice; unresolved issues remain usable and never gate publication. |
 
 For reproducible variants, keep the behavioral facts fixed where possible and change the
 explicit acceptance intent. Label synthetic variants as synthetic, leave published bundles
