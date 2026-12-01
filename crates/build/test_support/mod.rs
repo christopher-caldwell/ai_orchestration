@@ -130,6 +130,7 @@ pub fn make_fixture(phases: Vec<String>) -> Fixture {
         caveats: Vec::new(),
         technical_suggestions: Vec::new(),
         blocking_issues: Vec::new(),
+        open_questions: Vec::new(),
         answered_questions: Vec::new(),
         build_readiness: None,
     };

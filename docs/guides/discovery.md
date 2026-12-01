@@ -47,8 +47,11 @@ initialization under the same effort slug; the prepared request is immutable for
 
 A Discovery finishes as `RECONCILIATION_READY` once its evidence and unknowns are usable for
 synthesis. Unresolved questions document uncertainty, impact, and needed answers or evidence;
-they do not block publication. Answer questions during the active run to carry its work forward;
-anything still open can be answered during Reconcile instead of in a fresh run.
+they do not block publication. Discovery assumes you may have no context for the ticket or the
+code: it investigates code and history questions itself and asks you, once, only what a requester
+could plausibly know. "I don't know" is a fine answer. Anything still open is written up with who
+is likely to know and the default it recommends, and can be answered during Reconcile instead of
+in a fresh run.
 
 ## What to save
 

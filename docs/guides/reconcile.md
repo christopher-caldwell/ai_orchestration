@@ -20,19 +20,25 @@ Collect at least two `RECONCILIATION_READY` Discovery directories (historical re
 
 ## Unknowns
 
-Open questions in the Discovery outputs do not stop Reconcile. Before finalizing, the model
-settles each one in this order:
+Open questions in the Discovery outputs do not stop Reconcile, and Reconcile assumes you may
+have no context for the ticket or the code. For each unknown, the model:
 
-1. Use another selected Discovery's evidence when it answers the question.
-2. Ask you. All such questions arrive in one message, each with its source, why it matters, and
-   the default the model would use without an answer. You may answer product choices and
-   technical facts you know.
-3. Adopt the evidence-backed default and record the assumption as a caveat and risk.
-4. Only when nothing settles it, list it as one specific unresolved issue.
+1. uses another selected Discovery's evidence when it answers the question;
+2. otherwise adopts the evidence-backed default and, if a real answer would change the build,
+   records an **improves Build** question that states the default Build will assume;
+3. only when no responsible default exists, records a **needed for Build** question.
 
-Your answers are recorded in the contract's `answered_questions`, each citing the Discovery
-question it answers, and any requirement based on one carries your exact words. The published
-Discovery artifacts are never modified and never need a fresh run.
+It then asks you once, in one message, needed questions first. "I don't know" is a fine answer.
+Anything you can't answer stays in the document for you to pass on.
+
+Every open question is written to be sent as written: plain language, why it matters, who is
+likely to know (a role such as "The ticket author"), and the default when there is one. The
+document never lays out if/then/else branches for possible answers.
+
+When you get answers from the people who know, run Reconcile again over the same Discovery
+directories and paste the questions with their answers. They are recorded in
+`answered_questions` with your exact words. The published Discovery artifacts are never modified
+and never need a fresh run.
 
 Invoke:
 
@@ -69,6 +75,19 @@ extend.
 
 The Reconciled Discovery contains:
 
+### What's needed to build
+
+At the top of the document, the advisory `READY` / `NOT_READY` recommendation, worked out by
+Rust from the open questions, in sentences such as:
+
+> Once you answer OQ-1 and OQ-2, this can go to Build. If you also answer OQ-3, the Build will be
+> better; otherwise it assumes the stated defaults.
+
+### Questions to pass on
+
+The open questions grouped by who can answer them, each standing on its own so a group can be
+forwarded as written.
+
 ### Core result
 
 The concise answer to:
@@ -90,14 +109,10 @@ also appears as a binding requirement.
 
 ### Questions answered at Reconcile
 
-Each unresolved Discovery question you answered, with its source and your exact answer.
+Each question you answered, with its source and your exact answer.
 
-### Unresolved issues
-
-Anything the selected Discovery evidence, your answers, and evidence-backed defaults still could
-not resolve, each phrased as one specific question.
-
-Unresolved issues inform the advisory `NOT_READY` build recommendation; they do not block publication or an explicit Build request.
+Needed-for-Build questions make the recommendation `NOT_READY`; they do not block publication or
+an explicit Build request.
 
 ## Stop boundary
 
@@ -108,7 +123,7 @@ It then stops without creating Adoption or beginning Build.
 Keep the Effort ID and Reconciled document path. A later explicit Build invocation authorizes
 Build against that exact artifact. A negative recommendation produces a warning, not a readiness
 gate or extra approval. Build still requires nonempty auditable requirements and a valid phase
-plan. When those do not exist yet, answer the listed questions and run Reconcile again over the
-same Discovery directories; no fresh Discovery runs are needed.
+plan. When those do not exist yet, get answers to the needed-for-Build questions and run
+Reconcile again over the same Discovery directories; no fresh Discovery runs are needed.
 
 Next when you choose to build: [Build and Audit](build-and-audit.md).

@@ -314,6 +314,7 @@ pub fn import(store: &Store, repo: &Path, bundle: &Path) -> Result<serde_json::V
             })
             .collect(),
         blocking_issues: chat.blockers,
+        open_questions: vec![],
         answered_questions: vec![],
         build_readiness: Some(readiness),
     };

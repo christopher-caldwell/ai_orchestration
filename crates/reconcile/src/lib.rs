@@ -3,8 +3,8 @@
 use anyhow::{Result, ensure};
 use orchestrate_contracts::{
     ArtifactKind, ArtifactRef, DiscoveryAttribution, DiscoverySourceRef, EvidenceKind,
-    EvidenceNode, EvidenceStatus, EvidenceSynthesis, Provenance, ReconcileProposal,
-    ReconciledDiscovery, ReconciledRequirement, Requirement, Verification,
+    EvidenceNode, EvidenceStatus, EvidenceSynthesis, Provenance, QuestionPriority,
+    ReconcileProposal, ReconciledDiscovery, ReconciledRequirement, Requirement, Verification,
     validate_reconciled_discovery,
 };
 use orchestrate_core::{Effort, Store};
@@ -140,12 +140,11 @@ pub fn finalize(
             });
         }
         let reconciled_id = format!("reconciled-{}", suffix());
-        let build_readiness = proposal.build_readiness.unwrap_or_else(|| {
-            orchestrate_contracts::BuildReadiness::from_issues(
-                &proposal.blocking_issues,
-                !requirements.is_empty(),
-            )
-        });
+        let build_readiness = orchestrate_contracts::BuildReadiness::assess(
+            &proposal.open_questions,
+            &[],
+            !requirements.is_empty(),
+        );
         let reconciled = ReconciledDiscovery {
             reconciled_id: reconciled_id.clone(),
             context_id: effort.context.id.clone(),
@@ -167,7 +166,8 @@ pub fn finalize(
             compatibility_concerns: proposal.compatibility_concerns,
             caveats: proposal.caveats,
             technical_suggestions: proposal.technical_suggestions,
-            blocking_issues: proposal.blocking_issues,
+            blocking_issues: vec![],
+            open_questions: proposal.open_questions,
             answered_questions: proposal.answered_questions,
             build_readiness: Some(build_readiness),
         };
@@ -259,18 +259,26 @@ fn validate_sources(
         }
     }
     for answered in &proposal.answered_questions {
-        validate_source(&selected_nodes, &answered.source_ref)?;
-        let node = answered
-            .source_ref
+        // Questions raised by an earlier Reconcile of the same outputs have no Discovery node.
+        let Some(source) = &answered.source_ref else {
+            continue;
+        };
+        validate_source(&selected_nodes, source)?;
+        let node = source
             .node_id
             .as_ref()
-            .map(|id| &selected_nodes[&answered.source_ref.discovery_artifact_id][id]);
+            .map(|id| &selected_nodes[&source.discovery_artifact_id][id]);
         ensure!(
             node.is_some_and(|node| node.kind == EvidenceKind::Question
                 && matches!(node.status, EvidenceStatus::Open | EvidenceStatus::Blocked)),
             "answered question {} must cite an unresolved Discovery Question",
             answered.id
         );
+    }
+    for open in &proposal.open_questions {
+        for source in &open.source_refs {
+            validate_source(&selected_nodes, source)?;
+        }
     }
     Ok(())
 }
@@ -346,9 +354,15 @@ fn format_verification_methods(methods: &[Verification]) -> String {
 /// Render the one human-readable Reconciled Discovery from its authoritative structured contract.
 pub fn render_reconciled_discovery(reconciled: &ReconciledDiscovery) -> String {
     let mut markdown = format!(
-        "# Reconciled Discovery\n\n## Selected direction\n\n{}\n\n## Original goal\n\n{}\n\n## Problem established by Discovery\n\n{}\n",
-        reconciled.core_result, reconciled.goal, reconciled.problem
+        "# Reconciled Discovery\n\n## Selected direction\n\n{}\n",
+        reconciled.core_result
     );
+    render_build_summary(&mut markdown, reconciled);
+    render_questions_to_pass_on(&mut markdown, reconciled);
+    markdown.push_str(&format!(
+        "\n## Original goal\n\n{}\n\n## Problem established by Discovery\n\n{}\n",
+        reconciled.goal, reconciled.problem
+    ));
     render_list(
         &mut markdown,
         "Product behavior changed",
@@ -492,33 +506,73 @@ pub fn render_reconciled_discovery(reconciled: &ReconciledDiscovery) -> String {
             "\n### {}\n\n**Question:** {}\n\n**Source:** {}\n\n**User answer:**\n\n> {}\n",
             answered.id,
             answered.question,
-            format_source_reference(reconciled, &answered.source_ref),
+            answered.source_ref.as_ref().map_or_else(
+                || "Raised by an earlier Reconcile of these Discovery outputs".into(),
+                |source| format_source_reference(reconciled, source)
+            ),
             answered.user_answer
         ));
     }
-    markdown.push_str("\n## Unresolved issues\n");
-    if reconciled.blocking_issues.is_empty() {
-        markdown.push_str("\nNone.\n");
-    } else {
-        for issue in &reconciled.blocking_issues {
-            markdown.push_str(&format!("\n- {issue}\n"));
-        }
-    }
+    markdown
+}
+
+/// The answer to "what do I need before Build?", placed first so nothing else has to be read.
+fn render_build_summary(markdown: &mut String, reconciled: &ReconciledDiscovery) {
     let readiness = reconciled.readiness();
     markdown.push_str(&format!(
-        "\n## Build readiness recommendation\n\n{} (advisory)\n",
+        "\n## What's needed to build\n\n**Build recommendation:** {} (advisory)\n\n",
         match readiness.status {
             orchestrate_contracts::BuildReadinessStatus::Ready => "READY",
             orchestrate_contracts::BuildReadinessStatus::NotReady => "NOT_READY",
         }
     ));
-    render_list(&mut markdown, "Reasons", &readiness.reasons);
-    render_list(
-        &mut markdown,
-        "Recommended next steps",
-        &readiness.recommended_next_steps,
+    for step in &readiness.recommended_next_steps {
+        markdown.push_str(&format!("- {step}\n"));
+    }
+    if !readiness.reasons.is_empty() {
+        markdown.push_str("\n**Why:**\n\n");
+        for reason in &readiness.reasons {
+            markdown.push_str(&format!("- {reason}\n"));
+        }
+    }
+}
+
+/// Self-contained questions grouped by who can answer them, so each group can be sent as written.
+fn render_questions_to_pass_on(markdown: &mut String, reconciled: &ReconciledDiscovery) {
+    if reconciled.open_questions.is_empty() {
+        return;
+    }
+    markdown.push_str(
+        "\n## Questions to pass on\n\nEach question stands on its own, so a group can be sent as written to the person named.\n",
     );
-    markdown
+    let mut audiences: Vec<&str> = Vec::new();
+    for open in &reconciled.open_questions {
+        if !audiences.contains(&open.who_can_answer.as_str()) {
+            audiences.push(&open.who_can_answer);
+        }
+    }
+    for audience in audiences {
+        markdown.push_str(&format!("\n### For: {audience}\n"));
+        for open in reconciled
+            .open_questions
+            .iter()
+            .filter(|open| open.who_can_answer == audience)
+        {
+            markdown.push_str(&format!(
+                "\n**{} ({}).** {}\n\nWhy it matters: {}\n",
+                open.id,
+                match open.priority {
+                    QuestionPriority::RequiredForBuild => "needed for Build",
+                    QuestionPriority::ImprovesBuild => "improves Build",
+                },
+                open.question,
+                open.why_it_matters
+            ));
+            if let Some(default) = &open.default_assumption {
+                markdown.push_str(&format!("\nIf unanswered, Build assumes: {default}\n"));
+            }
+        }
+    }
 }
 
 fn render_list(markdown: &mut String, title: &str, values: &[String]) {

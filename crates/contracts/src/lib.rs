@@ -219,15 +219,42 @@ pub struct DiscoveryAttribution {
     pub model: Option<String>,
     pub model_effort: Option<String>,
 }
-/// A Discovery question that stayed unresolved and was answered by the user during Reconcile,
-/// so the published Discovery never needs a fresh run to settle it.
+/// An unresolved question answered by the user during Reconcile, so the published Discovery
+/// never needs a fresh run to settle it. `source_ref` cites the unresolved Discovery Question when
+/// there is one; questions raised by an earlier Reconcile of the same outputs have none.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AnsweredQuestion {
     pub id: String,
-    pub source_ref: DiscoverySourceRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<DiscoverySourceRef>,
     pub question: String,
     pub user_answer: String,
+}
+
+/// How much an unanswered question holds back Build.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum QuestionPriority {
+    /// No responsible default exists; a wrong guess would make Build wrong or unsafe.
+    RequiredForBuild,
+    /// Build proceeds on the stated default; an answer makes the result better.
+    ImprovesBuild,
+}
+
+/// A self-contained question the operator can pass, as written, to someone with the context.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OpenQuestion {
+    pub id: String,
+    pub priority: QuestionPriority,
+    pub question: String,
+    pub why_it_matters: String,
+    pub who_can_answer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_assumption: Option<String>,
+    #[serde(default)]
+    pub source_refs: Vec<DiscoverySourceRef>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -265,18 +292,76 @@ impl ReconciledDiscovery {
     /// Historical documents omit the assessment; derive advice without rewriting them.
     pub fn readiness(&self) -> BuildReadiness {
         self.build_readiness.clone().unwrap_or_else(|| {
-            BuildReadiness::from_issues(&self.blocking_issues, !self.requirements.is_empty())
+            BuildReadiness::assess(
+                &self.open_questions,
+                &self.blocking_issues,
+                !self.requirements.is_empty(),
+            )
         })
+    }
+}
+
+/// "OQ-1", "OQ-1 and OQ-2", "OQ-1, OQ-2, and OQ-3".
+fn join_ids(questions: &[&OpenQuestion]) -> String {
+    let ids: Vec<&str> = questions.iter().map(|q| q.id.as_str()).collect();
+    match ids.as_slice() {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
     }
 }
 
 impl BuildReadiness {
     pub fn from_issues(issues: &[String], has_requirements: bool) -> Self {
-        let mut reasons = issues.to_vec();
+        Self::assess(&[], issues, has_requirements)
+    }
+
+    /// Derive advice mechanically, so the summary always matches the recorded questions.
+    pub fn assess(questions: &[OpenQuestion], issues: &[String], has_requirements: bool) -> Self {
+        let required: Vec<&OpenQuestion> = questions
+            .iter()
+            .filter(|q| q.priority == QuestionPriority::RequiredForBuild)
+            .collect();
+        let improves: Vec<&OpenQuestion> = questions
+            .iter()
+            .filter(|q| q.priority == QuestionPriority::ImprovesBuild)
+            .collect();
+        let mut reasons: Vec<String> = required
+            .iter()
+            .map(|q| format!("{} is unanswered: {}", q.id, q.question))
+            .collect();
+        reasons.extend(issues.iter().cloned());
         if !has_requirements {
             reasons.push("No actionable binding requirements have been established.".into());
         }
         let ready = reasons.is_empty();
+        let mut steps = Vec::new();
+        if !required.is_empty() {
+            steps.push(format!(
+                "Once you answer {}, this can go to Build.",
+                join_ids(&required)
+            ));
+        } else if !ready {
+            steps.push("Answer the unresolved issues in this assessment.".into());
+        }
+        if !improves.is_empty() {
+            steps.push(format!(
+                "If you {}answer {}, the Build will be better; otherwise it assumes the stated defaults.",
+                if required.is_empty() { "" } else { "also " },
+                join_ids(&improves)
+            ));
+        }
+        if ready {
+            steps.push(
+                "Prepare a valid phase plan and explicitly request Build when desired.".into(),
+            );
+        } else {
+            steps.push("Bring the answers to a new Reconcile of the same Discovery outputs; no fresh Discovery runs are needed.".into());
+            if has_requirements {
+                steps.push("Alternatively, explicitly request Build now and accept the listed unknowns as risks.".into());
+            }
+        }
         Self {
             status: if ready {
                 BuildReadinessStatus::Ready
@@ -284,15 +369,7 @@ impl BuildReadiness {
                 BuildReadinessStatus::NotReady
             },
             reasons,
-            recommended_next_steps: if ready {
-                vec!["Prepare a valid phase plan and explicitly request Build when desired.".into()]
-            } else {
-                let mut steps = vec!["Answer the unresolved questions above; a new Reconcile of the same Discovery outputs can record the answers, so no fresh Discovery runs are needed.".to_owned()];
-                if has_requirements {
-                    steps.push("Alternatively, explicitly request Build now and accept the listed unknowns as risks.".into());
-                }
-                steps
-            },
+            recommended_next_steps: steps,
         }
     }
 
@@ -322,11 +399,9 @@ pub struct ReconcileProposal {
     #[serde(default)]
     pub technical_suggestions: Vec<TechnicalSuggestion>,
     #[serde(default)]
-    pub blocking_issues: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_questions: Vec<OpenQuestion>,
+    #[serde(default)]
     pub answered_questions: Vec<AnsweredQuestion>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub build_readiness: Option<BuildReadiness>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ReconciledDiscovery {
@@ -353,6 +428,8 @@ pub struct ReconciledDiscovery {
     pub technical_suggestions: Vec<TechnicalSuggestion>,
     #[serde(default)]
     pub blocking_issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_questions: Vec<OpenQuestion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answered_questions: Vec<AnsweredQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -546,8 +623,13 @@ pub fn validate_reconciled_discovery(reconciled: &ReconciledDiscovery) -> Result
     );
     ensure!(
         readiness.status != BuildReadinessStatus::Ready
-            || (!reconciled.requirements.is_empty() && reconciled.blocking_issues.is_empty()),
-        "READY advice requires binding requirements and no unresolved issues"
+            || (!reconciled.requirements.is_empty()
+                && reconciled.blocking_issues.is_empty()
+                && reconciled
+                    .open_questions
+                    .iter()
+                    .all(|q| q.priority != QuestionPriority::RequiredForBuild)),
+        "READY advice requires binding requirements and no unresolved issues or required questions"
     );
     ensure!(
         readiness.status != BuildReadinessStatus::NotReady || !readiness.reasons.is_empty(),
@@ -633,6 +715,37 @@ pub fn validate_reconciled_discovery(reconciled: &ReconciledDiscovery) -> Result
             "rejected alternatives need a direction and reason"
         );
     }
+    let mut question_ids = HashSet::new();
+    for open in &reconciled.open_questions {
+        ensure!(
+            !open.id.trim().is_empty()
+                && !open.question.trim().is_empty()
+                && !open.why_it_matters.trim().is_empty()
+                && !open.who_can_answer.trim().is_empty(),
+            "open questions need an id, the question, why it matters, and who can answer it"
+        );
+        ensure!(
+            question_ids.insert(&open.id),
+            "duplicate open question id {}",
+            open.id
+        );
+        let has_default = open
+            .default_assumption
+            .as_deref()
+            .is_some_and(|default| !default.trim().is_empty());
+        match open.priority {
+            QuestionPriority::ImprovesBuild => ensure!(
+                has_default,
+                "open question {} improves Build, so it needs the default Build will assume",
+                open.id
+            ),
+            QuestionPriority::RequiredForBuild => ensure!(
+                open.default_assumption.is_none(),
+                "open question {} has a default, so it only improves Build; mark it IMPROVES_BUILD",
+                open.id
+            ),
+        }
+    }
     let mut answer_ids = HashSet::new();
     for answered in &reconciled.answered_questions {
         ensure!(
@@ -642,11 +755,10 @@ pub fn validate_reconciled_discovery(reconciled: &ReconciledDiscovery) -> Result
             "answered questions need an id, the question, and the user's exact answer"
         );
         ensure!(
-            answered
-                .source_ref
+            answered.source_ref.as_ref().is_none_or(|source| source
                 .node_id
                 .as_deref()
-                .is_some_and(|node| !node.trim().is_empty()),
+                .is_some_and(|node| !node.trim().is_empty())),
             "answered question {} must cite the Discovery Question node it answers",
             answered.id
         );
@@ -847,10 +959,10 @@ mod tests {
     fn answered_questions_need_a_cited_question_and_the_exact_answer() {
         let answered = AnsweredQuestion {
             id: "A-1".into(),
-            source_ref: DiscoverySourceRef {
+            source_ref: Some(DiscoverySourceRef {
                 discovery_artifact_id: "discovery".into(),
                 node_id: Some("Q-1".into()),
-            },
+            }),
             question: "Which status code does the vendor return?".into(),
             user_answer: "It returns 404 for missing records.".into(),
         };
@@ -863,10 +975,15 @@ mod tests {
                 .contains("answered_questions")
         );
 
-        let mut uncited = answered.clone();
-        uncited.source_ref.node_id = None;
-        contract.answered_questions = vec![uncited];
+        let mut artifact_only = answered.clone();
+        artifact_only.source_ref.as_mut().unwrap().node_id = None;
+        contract.answered_questions = vec![artifact_only];
         assert!(validate_reconciled_discovery(&contract).is_err());
+
+        let mut from_earlier_reconcile = answered.clone();
+        from_earlier_reconcile.source_ref = None;
+        contract.answered_questions = vec![from_earlier_reconcile];
+        assert!(validate_reconciled_discovery(&contract).is_ok());
 
         let mut unanswered = answered.clone();
         unanswered.user_answer = " ".into();
@@ -874,6 +991,89 @@ mod tests {
         assert!(validate_reconciled_discovery(&contract).is_err());
 
         contract.answered_questions = vec![answered.clone(), answered];
+        assert!(validate_reconciled_discovery(&contract).is_err());
+    }
+
+    fn open_question(id: &str, priority: QuestionPriority, default: Option<&str>) -> OpenQuestion {
+        OpenQuestion {
+            id: id.into(),
+            priority,
+            question: format!("Plain-language question {id}?"),
+            why_it_matters: "It changes which records Build must handle.".into(),
+            who_can_answer: "The ticket author".into(),
+            default_assumption: default.map(Into::into),
+            source_refs: vec![],
+        }
+    }
+
+    #[test]
+    fn readiness_says_which_answers_unlock_and_which_improve_build() {
+        let questions = [
+            open_question("OQ-1", QuestionPriority::RequiredForBuild, None),
+            open_question("OQ-2", QuestionPriority::RequiredForBuild, None),
+            open_question(
+                "OQ-3",
+                QuestionPriority::ImprovesBuild,
+                Some("Keep today's order."),
+            ),
+        ];
+        let advice = BuildReadiness::assess(&questions, &[], true);
+        assert_eq!(advice.status, BuildReadinessStatus::NotReady);
+        assert_eq!(
+            advice.recommended_next_steps[..2],
+            [
+                "Once you answer OQ-1 and OQ-2, this can go to Build.".to_owned(),
+                "If you also answer OQ-3, the Build will be better; otherwise it assumes the stated defaults.".to_owned(),
+            ]
+        );
+        assert_eq!(advice.reasons.len(), 2);
+
+        let advice = BuildReadiness::assess(&questions[2..], &[], true);
+        assert_eq!(advice.status, BuildReadinessStatus::Ready);
+        assert_eq!(
+            advice.recommended_next_steps[0],
+            "If you answer OQ-3, the Build will be better; otherwise it assumes the stated defaults."
+        );
+
+        let three = [
+            open_question("OQ-1", QuestionPriority::RequiredForBuild, None),
+            open_question("OQ-2", QuestionPriority::RequiredForBuild, None),
+            open_question("OQ-4", QuestionPriority::RequiredForBuild, None),
+        ];
+        assert_eq!(
+            BuildReadiness::assess(&three, &[], true).recommended_next_steps[0],
+            "Once you answer OQ-1, OQ-2, and OQ-4, this can go to Build."
+        );
+    }
+
+    #[test]
+    fn open_questions_rank_by_whether_a_responsible_default_exists() {
+        let mut contract = reconciled();
+        contract.open_questions = vec![
+            open_question("OQ-1", QuestionPriority::RequiredForBuild, None),
+            open_question(
+                "OQ-2",
+                QuestionPriority::ImprovesBuild,
+                Some("Keep today's order."),
+            ),
+        ];
+        contract.build_readiness =
+            Some(BuildReadiness::assess(&contract.open_questions, &[], true));
+        assert!(validate_reconciled_discovery(&contract).is_ok());
+
+        contract.open_questions[1].default_assumption = None;
+        assert!(validate_reconciled_discovery(&contract).is_err());
+
+        contract.open_questions[1].default_assumption = Some("Keep today's order.".into());
+        contract.open_questions[0].default_assumption = Some("Guess".into());
+        assert!(validate_reconciled_discovery(&contract).is_err());
+
+        contract.open_questions[0].default_assumption = None;
+        contract.open_questions[0].who_can_answer = " ".into();
+        assert!(validate_reconciled_discovery(&contract).is_err());
+
+        contract.open_questions[0].who_can_answer = "The ticket author".into();
+        contract.build_readiness = Some(BuildReadiness::assess(&[], &[], true));
         assert!(validate_reconciled_discovery(&contract).is_err());
     }
 
@@ -947,6 +1147,7 @@ mod tests {
             caveats: vec![],
             technical_suggestions: vec![],
             blocking_issues: vec![],
+            open_questions: vec![],
             answered_questions: vec![],
             build_readiness: None,
         }

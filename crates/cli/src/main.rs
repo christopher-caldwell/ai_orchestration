@@ -594,7 +594,7 @@ fn execute(store: Store, command: Command, include_store_root: bool) -> Result<(
             output(
                 "SUCCESS",
                 &outcome,
-                serde_json::json!({"reconciled": reference, "artifact_path": artifact_path, "outcome": outcome, "build_readiness": build_readiness}),
+                serde_json::json!({"reconciled": reference, "artifact_path": artifact_path, "outcome": outcome, "build_readiness": build_readiness, "open_questions": contract.open_questions}),
             );
         }
         Command::Reconcile {

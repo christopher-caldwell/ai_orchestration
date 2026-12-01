@@ -771,9 +771,19 @@ fn proposal(source: &ArtifactRef) -> ReconcileProposal {
                 node_id: Some("F-1".into()),
             }],
         }],
-        blocking_issues: vec![],
+        open_questions: vec![],
         answered_questions: vec![],
-        build_readiness: None,
+    }
+}
+fn required_question(id: &str, question: &str) -> orchestrate_contracts::OpenQuestion {
+    orchestrate_contracts::OpenQuestion {
+        id: id.into(),
+        priority: orchestrate_contracts::QuestionPriority::RequiredForBuild,
+        question: question.into(),
+        why_it_matters: "The answer decides what Build must deliver.".into(),
+        who_can_answer: "The ticket author".into(),
+        default_assumption: None,
+        source_refs: vec![],
     }
 }
 fn write_proposal(root: &Path, proposal: &ReconcileProposal) -> PathBuf {
@@ -2394,8 +2404,10 @@ fn unresolved_reconciled_discovery_can_be_adopted() {
         finalize_discovery(&root, &effort),
     ];
     let mut blocked = proposal(&inputs[0]);
-    blocked.blocking_issues =
-        vec!["The selected artifacts cannot resolve a material choice.".into()];
+    blocked.open_questions = vec![required_question(
+        "OQ-1",
+        "Which of the two user-visible behaviors should ship?",
+    )];
     let path = write_proposal(&root, &blocked);
     let reconciled = reference(
         &command(
@@ -2644,7 +2656,10 @@ fn reconciliation_recovers_immutable_historical_inputs_and_preserves_unknowns() 
     proposal.requirements.clear();
     proposal.core_result =
         "Clarify the unresolved product choice before recommending implementation.".into();
-    proposal.blocking_issues = vec!["A material product choice remains unknown.".into()];
+    proposal.open_questions = vec![required_question(
+        "OQ-1",
+        "Should missing records show an empty state or an error page?",
+    )];
     let reference = orchestrate_reconcile::finalize(
         &store,
         &effort,
@@ -2667,7 +2682,13 @@ fn reconciliation_recovers_immutable_historical_inputs_and_preserves_unknowns() 
     )
     .unwrap();
     assert!(markdown.contains("NOT_READY (advisory)"));
-    assert!(markdown.contains("A material product choice remains unknown."));
+    assert!(markdown.contains("Should missing records show an empty state or an error page?"));
+    assert!(markdown.contains("- Once you answer OQ-1, this can go to Build."));
+    assert!(markdown.contains("### For: The ticket author"));
+    assert!(
+        markdown.find("## What's needed to build").unwrap()
+            < markdown.find("## Original goal").unwrap()
+    );
     for (input, original) in inputs.iter().zip(before) {
         assert_eq!(store.load_bundle(&effort, input).unwrap().1, original);
     }
@@ -2698,20 +2719,20 @@ fn reconcile_records_user_answers_to_unresolved_discovery_questions() {
     let provenance = store.load_envelope(&effort, &current).unwrap().provenance;
     let answer = orchestrate_contracts::AnsweredQuestion {
         id: "A-1".into(),
-        source_ref: DiscoverySourceRef {
+        source_ref: Some(DiscoverySourceRef {
             discovery_artifact_id: unknown.artifact_id.clone(),
             node_id: Some("Q-1".into()),
-        },
+        }),
         question: "Which product behavior should missing records produce?".into(),
         user_answer: "Show the empty state; never raise an error page.".into(),
     };
 
     let mut rejected = proposal(&current);
     rejected.answered_questions = vec![orchestrate_contracts::AnsweredQuestion {
-        source_ref: DiscoverySourceRef {
+        source_ref: Some(DiscoverySourceRef {
             discovery_artifact_id: current.artifact_id.clone(),
             node_id: Some("F-1".into()),
-        },
+        }),
         ..answer.clone()
     }];
     let error = orchestrate_reconcile::finalize(
