@@ -16,7 +16,29 @@ authority, not engineering evidence.
 
 ## Run Reconcile
 
-Collect at least two `IMPLEMENTATION_READY` Discovery directories, then open a fresh model window.
+Collect at least two `RECONCILIATION_READY` Discovery directories (historical ready or blocked outputs also work), then open a fresh model window.
+
+## Unknowns
+
+Open questions in the Discovery outputs do not stop Reconcile, and Reconcile assumes you may
+have no context for the ticket or the code. For each unknown, the model:
+
+1. uses another selected Discovery's evidence when it answers the question;
+2. otherwise adopts the evidence-backed default and, if a real answer would change the build,
+   records an **improves Build** question that states the default Build will assume;
+3. only when no responsible default exists, records a **needed for Build** question.
+
+It then asks you once, in one message, needed questions first. "I don't know" is a fine answer.
+Anything you can't answer stays in the document for you to pass on.
+
+Every open question is written to be sent as written: plain language, why it matters, who is
+likely to know (a role such as "The ticket author"), and the default when there is one. The
+document never lays out if/then/else branches for possible answers.
+
+When you get answers from the people who know, run Reconcile again over the same Discovery
+directories and paste the questions with their answers. They are recorded in
+`answered_questions` with your exact words. The published Discovery artifacts are never modified
+and never need a fresh run.
 
 Invoke:
 
@@ -34,11 +56,10 @@ Reconcile compares the selected Discoveries and produces one **Reconciled Discov
 It also checks that combining their requirements, acceptance criteria, exclusions, and known
 limitations preserves the meaning the selected outputs support. A passing live acceptance command
 does not alone say whether an external target must respond healthy or whether its observed response
-must be classified correctly. A supported hard gate can remain pending without making synthesis
-blocked; an unresolved material decision or missing engineering evidence cannot be filled in by
+must be classified correctly. A supported hard gate can remain pending and be preserved in synthesis; an unresolved material decision or missing engineering evidence cannot be filled in by
 Reconcile's own investigation.
 
-The result must converge on one leading direction and may:
+The result must converge on one coherent next step and may:
 
 - combine complementary findings;
 - treat different wording as the same finding;
@@ -53,6 +74,19 @@ extend.
 ## What the output means
 
 The Reconciled Discovery contains:
+
+### What's needed to build
+
+At the top of the document, the advisory `READY` / `NOT_READY` recommendation, worked out by
+Rust from the open questions, in sentences such as:
+
+> Once you answer OQ-1 and OQ-2, this can go to Build. If you also answer OQ-3, the Build will be
+> better; otherwise it assumes the stated defaults.
+
+### Questions to pass on
+
+The open questions grouped by who can answer them, each standing on its own so a group can be
+forwarded as written.
 
 ### Core result
 
@@ -73,27 +107,23 @@ Useful implementation direction found during Discovery.
 Build may use them as a starting point, but they are not mandatory unless the underlying property
 also appears as a binding requirement.
 
-### Blocking issues
+### Questions answered at Reconcile
 
-Anything the selected Discovery evidence and user clarification still could not resolve.
+Each question you answered, with its source and your exact answer.
 
-A blocked result cannot be built.
+Needed-for-Build questions make the recommendation `NOT_READY`; they do not block publication or
+an explicit Build request.
 
 ## Stop boundary
 
-The skill reports the final outcome and stops. An `IMPLEMENTATION_READY` result includes the exact
-`reconciled-discovery.md` path and normal Build-scaffold handoff. A `BLOCKED` result includes its
-published artifact, unresolved issue, and needed upstream decision or evidence, without a ready
-Build handoff. It does not ask for Build approval, create Adoption, or begin Build.
+The skill reports `RECONCILED`, the exact `reconciled-discovery.md` path, and a structured
+`build_readiness` assessment: `READY` or `NOT_READY`, reasons, and recommended next steps.
+It then stops without creating Adoption or beginning Build.
 
-Before closing the window, keep:
+Keep the Effort ID and Reconciled document path. A later explicit Build invocation authorizes
+Build against that exact artifact. A negative recommendation produces a warning, not a readiness
+gate or extra approval. Build still requires nonempty auditable requirements and a valid phase
+plan. When those do not exist yet, get answers to the needed-for-Build questions and run
+Reconcile again over the same Discovery directories; no fresh Discovery runs are needed.
 
-```text
-Effort ID
-Reconciled document path
-```
-
-Only an implementation-ready artifact can enter Build. A later explicit Build invocation uses
-its exact artifact and effort to authorize Build.
-
-For `IMPLEMENTATION_READY`, next: [Build and Audit](build-and-audit.md).
+Next when you choose to build: [Build and Audit](build-and-audit.md).

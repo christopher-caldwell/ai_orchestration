@@ -45,9 +45,13 @@ Answer that model window normally.
 The answer stays inside that active Discovery run. Do not rewrite the prepared request or re-run
 initialization under the same effort slug; the prepared request is immutable for that effort.
 
-If a question remains materially unresolved, the Discovery may correctly finish as `BLOCKED`
-instead of guessing. A finalized blocked artifact is immutable; if later information resolves it,
-start a fresh Discovery under the same effort.
+A Discovery finishes as `RECONCILIATION_READY` once its evidence and unknowns are usable for
+synthesis. Unresolved questions document uncertainty, impact, and needed answers or evidence;
+they do not block publication. Discovery assumes you may have no context for the ticket or the
+code: it investigates code and history questions itself and asks you, once, only what a requester
+could plausibly know. "I don't know" is a fine answer. Anything still open is written up with who
+is likely to know and the default it recommends, and can be answered during Reconcile instead of
+in a fresh run.
 
 ## What to save
 
@@ -65,8 +69,8 @@ For normal usage, save the **published Discovery directory**.
 
 That directory is what you pass to Reconcile.
 
-Only `IMPLEMENTATION_READY` Discoveries can be reconciled. Keep blocked results for reference, but
-do not include them in the Reconcile input set.
+Pass `RECONCILIATION_READY` Discoveries to Reconcile. Historical `IMPLEMENTATION_READY` and
+`BLOCKED` artifacts are also accepted, recovering their evidence without rerunning discovery.
 
 ## What Discovery produces internally
 

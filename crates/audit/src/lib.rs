@@ -35,14 +35,32 @@ fn adopt_with_run_id(
 ) -> Result<ArtifactRef> {
     ensure!(
         reconciled_ref.kind == ArtifactKind::ReconciledDiscovery,
-        "only an implementation-ready Reconciled Discovery can be adopted"
+        "only a Reconciled Discovery can be adopted"
     );
-    let (envelope, _): (_, ReconciledDiscovery) =
+    let (envelope, reconciled): (_, ReconciledDiscovery) =
         store.load_json(effort, &reconciled_ref, "reconciled-discovery.json")?;
     ensure!(
-        envelope.outcome == "IMPLEMENTATION_READY",
-        "Reconciled Discovery is not implementation-ready for adoption"
+        orchestrate_contracts::is_reconciled_outcome(&envelope.outcome),
+        "artifact is not a completed Reconciled Discovery"
     );
+    ensure!(
+        envelope.effort_id == effort.id
+            && reconciled.context_id == effort.context.id
+            && reconciled.baseline_commit == effort.baseline_commit
+            && reconciled.baseline_tree == effort.baseline_tree,
+        "Reconciled Discovery belongs to another effort, context, or baseline"
+    );
+    orchestrate_contracts::validate_reconciled_discovery(&reconciled)?;
+    ensure!(
+        !reconciled.requirements.is_empty(),
+        "Build adoption needs nonempty auditable requirements"
+    );
+    if let Some(warning) = reconciled
+        .readiness_for_outcome(&envelope.outcome)
+        .warning()
+    {
+        eprintln!("{warning}");
+    }
     let adoption = Adoption {
         reconciled: reconciled_ref.clone(),
         authorization_label,
@@ -118,7 +136,7 @@ pub fn select_reconciled(store: &Store, effort: &Effort) -> Result<ArtifactRef> 
     match found.as_slice() {
         [only] => Ok(only.clone()),
         [] => bail!(
-            "no implementation-ready Reconciled Discovery exists for effort {}; finalize Reconcile first or pass --reconciled explicitly",
+            "no completed Reconciled Discovery exists for effort {}; finalize Reconcile first or pass --reconciled explicitly",
             effort.id
         ),
         many => bail!(
@@ -319,11 +337,13 @@ fn eligible_reconciled(store: &Store, effort: &Effort, reference: &ArtifactRef) 
     }
     let (envelope, reconciled): (_, ReconciledDiscovery) =
         store.load_json(effort, reference, "reconciled-discovery.json")?;
-    Ok(envelope.outcome == "IMPLEMENTATION_READY"
-        && envelope.effort_id == effort.id
-        && reconciled.context_id == effort.context.id
-        && reconciled.baseline_commit == effort.baseline_commit
-        && reconciled.baseline_tree == effort.baseline_tree)
+    Ok(
+        orchestrate_contracts::is_reconciled_outcome(&envelope.outcome)
+            && envelope.effort_id == effort.id
+            && reconciled.context_id == effort.context.id
+            && reconciled.baseline_commit == effort.baseline_commit
+            && reconciled.baseline_tree == effort.baseline_tree,
+    )
 }
 
 fn eligible_adoption(store: &Store, effort: &Effort, reference: &ArtifactRef) -> Result<bool> {

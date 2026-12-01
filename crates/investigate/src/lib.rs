@@ -409,7 +409,7 @@ fn prepare_inputs(store: &Store, config: &Config) -> Result<Prepared> {
         let (implementation_envelope, candidate): (_, Implementation) =
             store.load_json(&effort, &audit.implementation, "implementation.json")?;
         ensure!(
-            contract_envelope.outcome == "IMPLEMENTATION_READY"
+            orchestrate_contracts::is_reconciled_outcome(&contract_envelope.outcome)
                 && contract.context_id == effort.context.id
                 && contract.baseline_commit == effort.baseline_commit
                 && contract.baseline_tree == effort.baseline_tree

@@ -8,7 +8,7 @@ Preparation, `$build`, and readiness discussion do not authorize any Orchestrate
 
 Build runs Work ↔ Review across ordered phases and produces an exact Implementation candidate. Audit independently assesses that Implementation against the complete adopted Reconciled Discovery. These are distinct stages that the same unattended Rust driver coordinates; no separate process or orchestration command is required. Standalone Audit also accepts eligible registered Implementations from manual or external work without running Build.
 
-Build implements one exact, implementation-ready Reconciled Discovery. That artifact is binding WHAT; the phase Markdown documents are HOW and ordering. The Discovery baseline must be an ancestor of product `HEAD`. A new Build starts only from a clean Git-visible checkout; ignored files are allowed.
+Build implements one exact completed Reconciled Discovery with nonempty auditable requirements and a valid phase plan. Build readiness is advisory: display any NOT_READY recommendation and honor an explicit launch without an override or additional approval. That artifact is binding WHAT; the phase Markdown documents are HOW and ordering. The Discovery baseline must be an ancestor of product `HEAD`. A new Build starts only from a clean Git-visible checkout; ignored files are allowed.
 
 The non-executing `orchestrate build prepare` command prints this guide. After separate authorization to scaffold, run `orchestrate build scaffold --effort <id>`. Fill the Build directory's `plan.json`, phase directories, and `config.toml`:
 

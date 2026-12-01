@@ -246,11 +246,19 @@ fn reconcile_guide_is_closed_world_convergent_and_stops_before_build() {
     assert!(guide.contains("Do not inspect the target repository"));
     assert!(guide.contains("Do not run tests or experiments"));
     assert!(guide.contains("vendor documentation, or the web"));
-    assert!(guide.contains("Produce one leading direction"));
+    assert!(guide.contains("Produce one coherent next step"));
+    assert!(guide.contains("Never make \"run Discovery again\" the result"));
+    assert!(guide.contains("Assume the operator has no context"));
+    assert!(guide.contains("so every question must make sense to someone who has not read"));
+    assert!(guide.contains("Then ask the operator once, in one message"));
+    assert!(guide.contains("Record each actual answer in `answered_questions`"));
+    assert!(guide.contains("Never write if/then/else branches"));
+    assert!(guide.contains("Do not submit `build_readiness` or `blocking_issues`"));
+    assert!(guide.contains("Never make \"run Discovery again\" a next step"));
     assert!(guide.contains("experiment` is not an automatic winner"));
-    assert!(guide.contains("After finalization succeeds, use the actual published outcome"));
-    assert!(guide.contains("For `IMPLEMENTATION_READY`, print the exact Build handoff"));
-    assert!(guide.contains("For `BLOCKED`, instead report"));
+    assert!(guide.contains("After finalization succeeds, report `RECONCILED`"));
+    assert!(guide.contains("For `READY`, print the exact Build handoff"));
+    assert!(guide.contains("For `NOT_READY`, lead with the published sentence"));
     assert!(guide.contains("If finalization fails, report the failure"));
     assert!(!guide.contains("reconcile adopt"));
     assert!(!guide.contains("approve Build"));
@@ -274,6 +282,10 @@ fn embedded_guides_preserve_high_value_instruction_boundaries() {
     assert!(
         orchestrate_guides::FINAL_AUDIT.contains("Assess only the exact implementation artifact")
     );
+    assert!(orchestrate_guides::DISCOVERY.contains("Assume the operator may have no context"));
+    assert!(orchestrate_guides::DISCOVERY.contains("Never ask them what the code does"));
+    assert!(orchestrate_guides::DISCOVERY.contains("\"I don't know\" is a fine answer"));
+    assert!(orchestrate_guides::DISCOVERY.contains("Never write if/then/else branches"));
     assert!(orchestrate_guides::UNBLOCK.contains("Unblock is sessionless and diagnosis-only"));
     assert!(orchestrate_guides::UNBLOCK.contains("do not modify product files"));
     for guide in [

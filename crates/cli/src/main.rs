@@ -216,7 +216,7 @@ enum Reconcile {
         effort: String,
         #[arg(
             long,
-            help = "Reconciled Discovery selector; inferred only when exactly one is ready"
+            help = "Reconciled Discovery selector; inferred only when exactly one completed contract exists"
         )]
         reconciled: Option<String>,
         #[arg(long)]
@@ -357,7 +357,7 @@ fn run() -> Result<()> {
             let store = Store::open(store_root)?;
             let result = chat_import::import(&store, &repo, &bundle)?;
             if json {
-                output("SUCCESS", "IMPLEMENTATION_READY", result);
+                output("SUCCESS", "RECONCILED", result);
             } else {
                 let editor = std::env::var("VISUAL")
                     .ok()
@@ -532,12 +532,10 @@ fn execute(store: Store, command: Command, include_store_root: bool) -> Result<(
         } => {
             let effort = store.load_effort(&effort)?;
             let result = orchestrate_discovery::validate(&store, &effort, &run)?;
-            let details = if result.summary.outcome == "BLOCKED" {
-                let questions: Vec<_> = result.nodes.iter().filter(|node| node.kind == EvidenceKind::Question && node.status == EvidenceStatus::Blocked).map(|node| serde_json::json!({"id": node.id, "title": node.title, "body": node.body})).collect();
-                serde_json::json!({"run": run, "questions": questions, "summary": result.summary, "nodes": result.nodes.len()})
-            } else {
-                serde_json::json!({"run": run, "summary": result.summary, "nodes": result.nodes.len()})
-            };
+            let questions: Vec<_> = result.nodes.iter().filter(|node|
+                node.kind == EvidenceKind::Question && matches!(node.status, EvidenceStatus::Open | EvidenceStatus::Blocked)
+            ).map(|node| serde_json::json!({"id": node.id, "title": node.title, "body": node.body})).collect();
+            let details = serde_json::json!({"run": run, "questions": questions, "summary": result.summary, "nodes": result.nodes.len()});
             output("SUCCESS", &result.summary.outcome, details);
         }
         Command::Discovery {
@@ -590,10 +588,13 @@ fn execute(store: Store, command: Command, include_store_root: bool) -> Result<(
             )?;
             let outcome = store.load_envelope(&effort, &reference)?.outcome;
             let artifact_path = store.artifact_dir(&effort, &reference.artifact_id)?;
+            let (_, contract): (_, orchestrate_contracts::ReconciledDiscovery) =
+                store.load_json(&effort, &reference, "reconciled-discovery.json")?;
+            let build_readiness = contract.readiness_for_outcome(&outcome);
             output(
                 "SUCCESS",
                 &outcome,
-                serde_json::json!({"reconciled": reference, "artifact_path": artifact_path, "outcome": outcome}),
+                serde_json::json!({"reconciled": reference, "artifact_path": artifact_path, "outcome": outcome, "build_readiness": build_readiness, "open_questions": contract.open_questions}),
             );
         }
         Command::Reconcile {

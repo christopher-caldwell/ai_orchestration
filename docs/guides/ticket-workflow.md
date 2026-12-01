@@ -27,7 +27,7 @@ In every window:
 $discovery "/absolute/path/request.prepared.md"
 ```
 
-Collect the **published Discovery directory** from every `IMPLEMENTATION_READY` result.
+Collect the **published Discovery directory** from every `RECONCILIATION_READY` result (historical ready or blocked artifacts also work).
 
 ## 3. Reconcile
 
@@ -38,14 +38,14 @@ $reconcile "/path/discovery-1" "/path/discovery-2" "/path/discovery-3" ...
 ```
 
 Review the Reconciled Discovery. Reconcile stops after reporting the selected direction, artifact,
-and outcome. A `BLOCKED` artifact needs its stated upstream decision or evidence; only
-`IMPLEMENTATION_READY` proceeds to the normal Build handoff.
+and `RECONCILED` outcome with advisory build readiness, reasons, and recommended next steps.
+Unknowns do not block synthesis. Build requires a valid execution contract, not a positive recommendation.
 
 Keep the reconciled document path and effort ID.
 
 ## 4. Build
 
-For `IMPLEMENTATION_READY`, use `$build` to prepare the ordered phases and their implementation documents. This does not
+When you choose to build, use `$build` to prepare the ordered phases and their implementation documents. This does not
 start the driver. Explicitly authorize the exact Build launch when ready.
 
 After launch, Rust runs Work ↔ Review across the phases. Once every phase passes, it registers the

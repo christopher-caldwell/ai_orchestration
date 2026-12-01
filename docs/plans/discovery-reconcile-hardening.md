@@ -1,3 +1,7 @@
+# Historical plan
+
+Readiness policy below is superseded: Discovery publishes RECONCILIATION_READY, Reconcile accepts historical BLOCKED inputs and publishes RECONCILED with advisory build readiness.
+
 # Historical plan: Discovery and Reconcile hardening
 
 Status: implemented; retained as a historical planning record.

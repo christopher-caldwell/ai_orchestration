@@ -104,8 +104,25 @@ pub fn make_fixture(phases: Vec<String>) -> Fixture {
                 frozen_user_constraint: false,
             })
             .collect(),
-        discovery_attribution: Vec::new(),
-        evidence_synthesis: Vec::new(),
+        discovery_attribution: vec![orchestrate_contracts::DiscoveryAttribution {
+            discovery_artifact_id: "discovery-fixture".into(),
+            label: "fixture".into(),
+            host: "test".into(),
+            provider: None,
+            model: None,
+            model_effort: None,
+        }],
+        evidence_synthesis: vec![orchestrate_contracts::EvidenceSynthesis {
+            id: "E-1".into(),
+            conclusion: "Fixture contract".into(),
+            source_refs: vec![DiscoverySourceRef {
+                discovery_artifact_id: "discovery-fixture".into(),
+                node_id: None,
+            }],
+            verification_methods: vec![],
+            evidence_summary: "Deterministic fixture".into(),
+            limitations: "Test only".into(),
+        }],
         disagreements: Vec::new(),
         rejected_alternatives: Vec::new(),
         implementation_risks: Vec::new(),
@@ -113,6 +130,9 @@ pub fn make_fixture(phases: Vec<String>) -> Fixture {
         caveats: Vec::new(),
         technical_suggestions: Vec::new(),
         blocking_issues: Vec::new(),
+        open_questions: Vec::new(),
+        answered_questions: Vec::new(),
+        build_readiness: None,
     };
     let mut files = BTreeMap::new();
     files.insert(
